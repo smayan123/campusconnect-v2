@@ -362,6 +362,10 @@ function App() {
       loadIncidents()
     }
 
+    if (activePage === 'Live calls') {
+      loadCalls()
+    }
+
     if (activePage === 'Room changes') {
       loadRoomChanges()
     }
@@ -391,16 +395,8 @@ function App() {
       setCallResult(result)
 
       if (result.success) {
-        const newCall: DetailedCall = {
-          id: result.call_sid,
-          name: participantName,
-          team: teamName,
-          status: 'Queued',
-          phoneNumber,
-          createdAt: new Date().toLocaleString(),
-        }
-
-        setCalls((previous) => [newCall, ...previous])
+        // The backend is the source of truth for call history.
+        await loadCalls()
         setPhoneNumber('')
         setParticipantName('')
       }
