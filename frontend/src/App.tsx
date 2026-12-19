@@ -5,9 +5,12 @@ import {
   getCalls,
   createOutboundCall,
   analyzeParticipantResponse,
+  getParticipantResponses,
+  getActions,
   type CallRecord,
   type OutboundCallResponse,
   type ParticipantAnalysis,
+  type ActionRecord,
 } from './services/api'
 
 type Page =
@@ -17,10 +20,27 @@ type Page =
   | 'Approvals'
   | 'Room changes'
   | 'AI Tester'
+  | 'Action Queue'
 
 type DetailedCall = CallRecord & {
   phoneNumber?: string
   createdAt?: string
+}
+
+type ActionExecution = {
+  mode?: string
+  status?: string
+  success?: boolean
+  message?: string
+  started_at?: string
+  completed_at?: string
+  real_world_action_performed?: boolean
+  call_sid?: string
+  to_number_masked?: string
+}
+
+type DashboardAction = ActionRecord & {
+  execution?: ActionExecution | null
 }
 
 type Incident = {
@@ -58,6 +78,7 @@ const navigation: Page[] = [
   'Approvals',
   'Room changes',
   'AI Tester',
+  'Action Queue',
 ]
 
 const roomStages: RoomChange['status'][] = [
@@ -81,6 +102,16 @@ function App() {
   const [callsLoading, setCallsLoading] = useState(false)
   const [callsError, setCallsError] = useState('')
   const [callFilter, setCallFilter] = useState('All')
+
+  const [actions, setActions] = useState<DashboardAction[]>([])
+  const [actionsLoading, setActionsLoading] = useState(false)
+  const [actionsError, setActionsError] = useState('')
+  const [actionUpdatingId, setActionUpdatingId] = useState<string | null>(null)
+  const [actionUpdateError, setActionUpdateError] = useState('')
+  const [actionExecutingId, setActionExecutingId] = useState<string | null>(null)
+  const [actionExecutionError, setActionExecutionError] = useState('')
+  const [actionPhoneNumbers, setActionPhoneNumbers] = useState<Record<string, string>>({})
+  const [actionParticipantNames, setActionParticipantNames] = useState<Record<string, string>>({})
 
   const [incidents] = useState<Incident[]>([
     {
@@ -136,6 +167,10 @@ function App() {
     useState<ParticipantAnalysis | null>(null)
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState('')
+  const [participantResponses, setParticipantResponses] =
+    useState<ParticipantAnalysis[]>([])
+  const [responsesLoading, setResponsesLoading] = useState(false)
+  const [responsesError, setResponsesError] = useState('')
 
   const [approvals, setApprovals] = useState([
     {
@@ -185,9 +220,124 @@ function App() {
     }
   }
 
+  async function loadActions() {
+    setActionsLoading(true)
+    setActionsError('')
+
+    try {
+      const data = await getActions()
+      setActions(data)
+    } catch (error) {
+      setActionsError(
+        error instanceof Error ? error.message : 'Could not load actions'
+      )
+    } finally {
+      setActionsLoading(false)
+    }
+  }
+
+  async function handleActionStatusUpdate(
+    actionId: string,
+    status: 'Approved' | 'Rejected'
+  ) {
+    setActionUpdatingId(actionId)
+    setActionUpdateError('')
+
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:8010/api/actions/${encodeURIComponent(actionId)}/status`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        }
+      )
+
+      const result = await response.json()
+
+      if (!response.ok) {
+        throw new Error(
+          result.detail || `Could not ${status.toLowerCase()} action`
+        )
+      }
+
+      await loadActions()
+    } catch (error) {
+      setActionUpdateError(
+        error instanceof Error
+          ? error.message
+          : 'Could not update action status'
+      )
+    } finally {
+      setActionUpdatingId(null)
+    }
+  }
+
+  async function handleExecuteAction(action: DashboardAction) {
+    const isHelpIncident = action.type === 'help_incident'
+    const toNumber = (actionPhoneNumbers[action.id] || '').trim()
+    const participant = (actionParticipantNames[action.id] || '').trim()
+
+    if (isHelpIncident && !toNumber) {
+      setActionExecutionError(`Enter a phone number for ${action.id} before starting the mock call.`)
+      return
+    }
+
+    if (isHelpIncident && !/^\+[1-9]\d{7,14}$/.test(toNumber)) {
+      setActionExecutionError('Enter the phone number in international format, for example +919876543210.')
+      return
+    }
+
+    setActionExecutingId(action.id)
+    setActionExecutionError('')
+
+    try {
+      const requestBody = isHelpIncident
+        ? {
+            to_number: toNumber,
+            participant_name: participant || 'CampusConnect Participant',
+            confirm_real_call: false,
+          }
+        : { confirm_real_call: false }
+
+      const response = await fetch(
+        `http://127.0.0.1:8010/api/actions/${encodeURIComponent(action.id)}/execute`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        }
+      )
+
+      const result = await response.json()
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not execute action')
+      }
+
+      await loadActions()
+    } catch (error) {
+      setActionExecutionError(
+        error instanceof Error ? error.message : 'Could not execute action'
+      )
+    } finally {
+      setActionExecutingId(null)
+    }
+  }
+
   useEffect(() => {
     loadCalls()
   }, [])
+
+  useEffect(() => {
+    if (activePage === 'AI Tester') {
+      loadParticipantResponses()
+    }
+
+    if (activePage === 'Action Queue') {
+      loadActions()
+    }
+  }, [activePage])
 
   async function handleCreateCall(
     event: React.FormEvent<HTMLFormElement>
@@ -229,6 +379,24 @@ function App() {
     }
   }
 
+  async function loadParticipantResponses() {
+    setResponsesLoading(true)
+    setResponsesError('')
+
+    try {
+      const data = await getParticipantResponses()
+      setParticipantResponses(data)
+    } catch (error) {
+      setResponsesError(
+        error instanceof Error
+          ? error.message
+          : 'Could not load participant responses'
+      )
+    } finally {
+      setResponsesLoading(false)
+    }
+  }
+
   async function handleAnalyzeMessage(
     event: React.FormEvent<HTMLFormElement>
   ) {
@@ -240,6 +408,8 @@ function App() {
     try {
       const result = await analyzeParticipantResponse(aiMessage)
       setAiResult(result)
+      await loadParticipantResponses()
+      await loadActions()
     } catch (error) {
       setAiError(
         error instanceof Error
@@ -464,6 +634,13 @@ function App() {
                 >
                   Review approvals
                 </button>
+
+                <button
+                  className={buttonClass}
+                  onClick={() => setActivePage('Action Queue')}
+                >
+                  View action queue
+                </button>
               </div>
             </section>
           </div>
@@ -597,7 +774,6 @@ function App() {
         {/* LIVE CALLS */}
         {activePage === 'Live calls' && (
           <div className="space-y-6">
-            {/* CALL STATUS SUMMARY */}
             <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {callStatuses.map((status) => (
                 <button
@@ -626,7 +802,6 @@ function App() {
               ))}
             </section>
 
-            {/* CALL HISTORY */}
             <section className={cardClass}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -727,7 +902,6 @@ function App() {
               </p>
             </section>
 
-            {/* CREATE OUTBOUND CALL */}
             <section className={cardClass}>
               <h3 className="text-lg font-semibold">
                 Create outbound call
@@ -1016,6 +1190,7 @@ function App() {
               )}
             </section>
 
+            {/* LATEST ANALYSIS RESULTS */}
             {aiResult && (
               <section className={cardClass}>
                 <h3 className="text-lg font-semibold text-cyan-300">
@@ -1027,8 +1202,8 @@ function App() {
                     <p className="text-sm text-slate-400">
                       Detected intent
                     </p>
-                    <p className="mt-2 text-xl font-semibold">
-                      {aiResult.intent.replaceAll('_', ' ')}
+                    <p className="mt-2 text-xl font-semibold capitalize">
+                      {(aiResult.intent || 'unknown').replaceAll('_', ' ')}
                     </p>
                   </div>
 
@@ -1064,6 +1239,26 @@ function App() {
                       {aiResult.needs_help ? 'Yes' : 'No'}
                     </p>
                   </div>
+
+                  <div className="rounded-lg bg-slate-800 p-4">
+                    <p className="text-sm text-slate-400">
+                      Notify team?
+                    </p>
+                    <p className="mt-2 text-xl font-semibold">
+                      {aiResult.notify_team ? 'Yes' : 'No'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-lg bg-slate-800 p-4">
+                    <p className="text-sm text-slate-400">
+                      Room mentioned
+                    </p>
+                    <p className="mt-2 text-xl font-semibold">
+                      {aiResult.room_number
+                        ? `Room ${aiResult.room_number}`
+                        : 'No room mentioned'}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="mt-4 rounded-lg border border-slate-700 p-4">
@@ -1074,9 +1269,405 @@ function App() {
                     {aiResult.original_message}
                   </p>
                 </div>
+
+                {(aiResult.needs_review ||
+                  aiResult.status === 'needs_review') && (
+                  <p className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-300">
+                    This response needs organizer review.
+                  </p>
+                )}
               </section>
             )}
+
+            {/* SAVED PARTICIPANT RESPONSES */}
+            <section className={cardClass}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-semibold">
+                    Participant response history
+                  </h3>
+                  <p className="mt-1 text-sm text-slate-400">
+                    Saved responses from the backend, including items that need organizer review.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className={buttonClass}
+                  onClick={loadParticipantResponses}
+                  disabled={responsesLoading}
+                >
+                  {responsesLoading ? 'Refreshing...' : 'Refresh history'}
+                </button>
+              </div>
+
+              {responsesError && (
+                <p className="mt-4 rounded-lg bg-red-500/10 p-3 text-red-300">
+                  {responsesError}
+                </p>
+              )}
+
+              {responsesLoading && participantResponses.length === 0 && (
+                <p className="mt-4 text-sm text-slate-400">
+                  Loading saved responses...
+                </p>
+              )}
+
+              {!responsesLoading &&
+                !responsesError &&
+                participantResponses.length === 0 && (
+                  <p className="mt-4 rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
+                    No participant responses saved yet. Submit a message above to create the first record.
+                  </p>
+                )}
+
+              <div className="mt-4 space-y-3">
+                {participantResponses.map((item, index) => (
+                  <div
+                    key={`${item.original_message}-${index}`}
+                    className="rounded-lg border border-slate-800 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold capitalize text-cyan-300">
+                        {(item.intent || 'unknown').replaceAll('_', ' ')}
+                      </span>
+
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs ${
+                          item.needs_review || item.status === 'needs_review'
+                            ? 'bg-amber-500/10 text-amber-300'
+                            : 'bg-emerald-500/10 text-emerald-300'
+                        }`}
+                      >
+                        {item.needs_review || item.status === 'needs_review'
+                          ? 'Needs organizer review'
+                          : 'Processed'}
+                      </span>
+                    </div>
+
+                    <p className="mt-3 text-sm text-slate-200">
+                      {item.original_message || 'No original message returned.'}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
+                      <span>
+                        ETA:{' '}
+                        {item.eta_minutes !== null &&
+                        item.eta_minutes !== undefined
+                          ? `${item.eta_minutes} min`
+                          : 'Not specified'}
+                      </span>
+
+                      <span>
+                        Available:{' '}
+                        {item.available === null ||
+                        item.available === undefined
+                          ? 'Unknown'
+                          : item.available
+                          ? 'Yes'
+                          : 'No'}
+                      </span>
+
+                      <span>
+                        Needs help: {item.needs_help ? 'Yes' : 'No'}
+                      </span>
+
+                      <span>
+                        Notify team: {item.notify_team ? 'Yes' : 'No'}
+                      </span>
+
+                      <span>
+                        Room:{' '}
+                        {item.room_number
+                          ? item.room_number
+                          : 'Not specified'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
+        )}
+
+        {/* ACTION QUEUE */}
+        {activePage === 'Action Queue' && (
+          <section className={cardClass}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-semibold">
+                  Backend-generated actions
+                </h3>
+                <p className="mt-1 text-sm text-slate-400">
+                  Actions created automatically from participant responses.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className={buttonClass}
+                onClick={loadActions}
+                disabled={actionsLoading}
+              >
+                {actionsLoading ? 'Refreshing...' : 'Refresh actions'}
+              </button>
+            </div>
+
+            <div className="mt-5 grid gap-4 sm:grid-cols-3">
+              <div className="rounded-lg bg-slate-800 p-4">
+                <p className="text-sm text-slate-400">Total actions</p>
+                <p className="mt-2 text-2xl font-bold text-cyan-300">
+                  {actions.length}
+                </p>
+              </div>
+
+              <div className="rounded-lg bg-slate-800 p-4">
+                <p className="text-sm text-slate-400">Pending actions</p>
+                <p className="mt-2 text-2xl font-bold text-amber-300">
+                  {actions.filter(
+                    (action) => action.status.toLowerCase() === 'pending'
+                  ).length}
+                </p>
+              </div>
+
+              <div className="rounded-lg bg-slate-800 p-4">
+                <p className="text-sm text-slate-400">Other statuses</p>
+                <p className="mt-2 text-2xl font-bold text-emerald-300">
+                  {actions.filter(
+                    (action) => action.status.toLowerCase() !== 'pending'
+                  ).length}
+                </p>
+              </div>
+            </div>
+
+            {actionsError && (
+              <p className="mt-5 rounded-lg bg-red-500/10 p-3 text-red-300">
+                {actionsError}
+              </p>
+            )}
+
+            {actionUpdateError && (
+              <p className="mt-5 rounded-lg bg-red-500/10 p-3 text-red-300">
+                {actionUpdateError}
+              </p>
+            )}
+
+            {actionExecutionError && (
+              <p className="mt-5 rounded-lg bg-red-500/10 p-3 text-red-300">
+                {actionExecutionError}
+              </p>
+            )}
+
+            {actionsLoading && actions.length === 0 && (
+              <p className="mt-5 text-sm text-slate-400">
+                Loading actions from backend...
+              </p>
+            )}
+
+            {!actionsLoading &&
+              !actionsError &&
+              actions.length === 0 && (
+                <div className="mt-5 rounded-lg border border-slate-800 p-6 text-center">
+                  <p className="font-medium text-slate-300">
+                    No actions in the queue yet.
+                  </p>
+                  <p className="mt-2 text-sm text-slate-400">
+                    Open AI Tester and submit a participant message that
+                    requires help or team notification.
+                  </p>
+                  <button
+                    className={`${buttonClass} mt-4`}
+                    onClick={() => setActivePage('AI Tester')}
+                  >
+                    Open AI Tester
+                  </button>
+                </div>
+              )}
+
+            <div className="mt-5 space-y-4">
+              {actions.map((action) => (
+                <article
+                  key={action.id}
+                  className="rounded-lg border border-slate-800 p-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-cyan-300">
+                        {action.id}
+                      </p>
+                      <p className="mt-1 text-sm capitalize text-slate-300">
+                        {action.type.replaceAll('_', ' ')}
+                      </p>
+                    </div>
+
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        action.status.toLowerCase() === 'pending'
+                          ? 'bg-amber-500/10 text-amber-300'
+                          : 'bg-emerald-500/10 text-emerald-300'
+                      }`}
+                    >
+                      {action.status}
+                    </span>
+                  </div>
+
+                  <p className="mt-4 text-sm text-slate-200">
+                    {action.description}
+                  </p>
+
+                  <div className="mt-4 rounded-lg bg-slate-800 p-4">
+                    <p className="text-xs text-slate-400">
+                      Original participant message
+                    </p>
+                    <p className="mt-2 text-sm text-slate-200">
+                      {action.original_message}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-400">
+                    <span>
+                      Room:{' '}
+                      {action.room_number
+                        ? `Room ${action.room_number}`
+                        : 'Not specified'}
+                    </span>
+                    <span>
+                      Created:{' '}
+                      {action.created_at
+                        ? new Date(action.created_at).toLocaleString()
+                        : 'Not available'}
+                    </span>
+                  </div>
+
+                  {action.execution && (
+                    <div className="mt-4 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-medium text-cyan-300">
+                          Execution result
+                        </p>
+                        <span className="rounded-full bg-cyan-500/10 px-3 py-1 text-xs text-cyan-300">
+                          {action.execution.status || 'Recorded'}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-sm text-slate-200">
+                        {action.execution.message || 'Execution result recorded.'}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-400">
+                        <span>
+                          Mode: {action.execution.mode || 'Not specified'}
+                        </span>
+                        <span>
+                          Success: {action.execution.success ? 'Yes' : 'No'}
+                        </span>
+                        <span>
+                          Real-world action: {action.execution.real_world_action_performed ? 'Yes' : 'No'}
+                        </span>
+                        {action.execution.completed_at && (
+                          <span>
+                            Completed:{' '}
+                            {new Date(action.execution.completed_at).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {action.status.toLowerCase() === 'approved' &&
+                    !action.execution && (
+                      <div className="mt-5 space-y-3">
+                        {action.type === 'help_incident' && (
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="text-sm text-slate-300">
+                              Participant name
+                              <input
+                                type="text"
+                                value={actionParticipantNames[action.id] || ''}
+                                onChange={(event) =>
+                                  setActionParticipantNames((previous) => ({
+                                    ...previous,
+                                    [action.id]: event.target.value,
+                                  }))
+                                }
+                                placeholder="CampusConnect Test Participant"
+                                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-white outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                            <label className="text-sm text-slate-300">
+                              Participant phone number
+                              <input
+                                type="tel"
+                                value={actionPhoneNumbers[action.id] || ''}
+                                onChange={(event) =>
+                                  setActionPhoneNumbers((previous) => ({
+                                    ...previous,
+                                    [action.id]: event.target.value,
+                                  }))
+                                }
+                                placeholder="+919876543210"
+                                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-white outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={actionExecutingId === action.id}
+                          onClick={() => handleExecuteAction(action)}
+                          className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {actionExecutingId === action.id
+                            ? 'Executing...'
+                            : action.type === 'help_incident'
+                            ? 'Start mock outbound call'
+                            : 'Execute simulation'}
+                        </button>
+                        {action.type === 'help_incident' && (
+                          <p className="text-xs text-amber-300">
+                            Mock mode only: this sends the number to the backend simulator. It does not dial the participant.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                  {action.status.toLowerCase() === 'pending' && (
+                    <div className="mt-5 flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        disabled={actionUpdatingId === action.id}
+                        onClick={() =>
+                          handleActionStatusUpdate(action.id, 'Approved')
+                        }
+                        className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {actionUpdatingId === action.id
+                          ? 'Updating...'
+                          : 'Approve'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={actionUpdatingId === action.id}
+                        onClick={() =>
+                          handleActionStatusUpdate(action.id, 'Rejected')
+                        }
+                        className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {actionUpdatingId === action.id
+                          ? 'Updating...'
+                          : 'Reject'}
+                      </button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+
+            <p className="mt-5 text-xs text-slate-500">
+              Approved help incidents can be run through the outbound-call simulator.
+              Other approved actions run in simulation mode. These dashboard tests do
+              not place real calls or send real notifications.
+            </p>
+          </section>
         )}
       </main>
     </div>

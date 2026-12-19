@@ -4,8 +4,8 @@ import re
 
 def process_participant_response(message: str) -> dict:
     """
-    Understand a participant's response and extract useful event information.
-    Uses simple rule-based logic without paid AI APIs.
+    Analyze participant messages and extract event information.
+    Rule-based processing; no paid AI API required.
     """
 
     text = message.lower().strip()
@@ -15,36 +15,118 @@ def process_participant_response(message: str) -> dict:
         "eta_minutes": None,
         "available": None,
         "needs_help": False,
-        "original_message": message
+        "notify_team": False,
+        "room_number": None,
+        "original_message": message,
     }
 
-    # Detect late arrival and extract ETA
-    if any(word in text for word in ["late", "delay", "delayed"]):
-        result["intent"] = "late_arrival"
+    # 1. Extract room number
+    room_match = re.search(
+        r"\broom\s*[-#:]?\s*(\d+[a-z]?)\b",
+        text,
+        re.IGNORECASE,
+    )
 
-        match = re.search(r"(\d+)\s*(?:minutes|min|mins)", text)
-        if match:
-            result["eta_minutes"] = int(match.group(1))
+    if room_match:
+        result["room_number"] = room_match.group(1).upper()
 
-        result["available"] = True
+    # 2. Detect requests for help
+    help_phrases = [
+        "cannot find",
+        "can't find",
+        "cannot locate",
+        "can't locate",
+        "where is",
+        "guide me",
+        "need help",
+        "help me",
+        "lost",
+        "stuck",
+        "problem",
+        "issue",
+    ]
 
-    # Detect inability to attend
-    elif any(phrase in text for phrase in [
-        "can't attend", "cannot attend", "not coming",
-        "won't come", "unable to attend"
+    if any(phrase in text for phrase in help_phrases):
+        result["intent"] = "help_request"
+        result["needs_help"] = True
+
+    # 3. Detect inability to attend
+    if any(phrase in text for phrase in [
+        "can't attend",
+        "cannot attend",
+        "not coming",
+        "won't come",
+        "unable to attend",
+        "i am sick",
+        "i'm sick",
     ]):
         result["intent"] = "not_attending"
         result["available"] = False
+        return result
 
-    # Detect arrival
-    elif any(phrase in text for phrase in [
-        "reached", "arrived", "i am here", "i'm here"
+    # 4. Detect late arrival or future arrival with ETA
+    eta_match = re.search(
+        r"\b(\d{1,3})\s*(minutes?|mins?|hours?|hrs?)\b",
+        text,
+    )
+
+    arrival_phrases = [
+        "arrive",
+        "arriving",
+        "reach",
+        "reaching",
+        "on my way",
+        "running late",
+        "be there",
+        "get there",
+    ]
+
+    has_arrival_context = any(
+        phrase in text for phrase in arrival_phrases
+    )
+
+    if eta_match and has_arrival_context:
+        amount = int(eta_match.group(1))
+        unit = eta_match.group(2)
+
+        if unit.startswith("hour") or unit.startswith("hr"):
+            result["eta_minutes"] = amount * 60
+        else:
+            result["eta_minutes"] = amount
+
+        result["intent"] = "late_arrival"
+        result["available"] = True
+
+    elif any(word in text for word in [
+        "late",
+        "delay",
+        "delayed",
     ]):
+        result["intent"] = "late_arrival"
+        result["available"] = True
+
+    # 5. Detect arrival
+    elif result["intent"] == "unknown" and any(
+        phrase in text for phrase in [
+            "reached",
+            "arrived",
+            "i am here",
+            "i'm here",
+            "i have reached",
+            "i have arrived",
+        ]
+    ):
         result["intent"] = "arrived"
         result["available"] = True
 
-    # Detect requests for help
-    if any(word in text for word in ["help", "problem", "issue", "stuck"]):
-        result["needs_help"] = True
+    # 6. Detect requests to notify the team
+    if any(phrase in text for phrase in [
+        "inform my team",
+        "notify my team",
+        "tell my team",
+        "let my team know",
+        "inform the team",
+    ]):
+        result["notify_team"] = True
 
     return result

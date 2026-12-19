@@ -1,5 +1,5 @@
 
-const API_BASE_URL = 'http://127.0.0.1:8001';
+const API_BASE_URL = 'http://127.0.0.1:8010';
 
 export interface CallRecord {
   id: string;
@@ -23,7 +23,21 @@ export interface ParticipantAnalysis {
   eta_minutes: number | null;
   available: boolean | null;
   needs_help: boolean;
+  notify_team: boolean;
+  room_number: string | null;
   original_message: string;
+  needs_review: boolean;
+  status: string;
+}
+
+export interface ActionRecord {
+  id: string;
+  type: string;
+  description: string;
+  original_message: string;
+  room_number: string | null;
+  status: string;
+  created_at: string;
 }
 
 export async function getCalls(): Promise<CallRecord[]> {
@@ -71,6 +85,26 @@ export async function analyzeParticipantResponse(
 
   if (!response.ok) {
     throw new Error('Failed to analyze participant response');
+  }
+
+  return response.json();
+}
+
+export async function getParticipantResponses(): Promise<ParticipantAnalysis[]> {
+  const response = await fetch(`${API_BASE_URL}/api/participant-responses`);
+
+  if (!response.ok) {
+    throw new Error('Failed to fetch participant responses');
+  }
+
+  return response.json();
+}
+
+export async function getActions(): Promise<ActionRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/api/actions`);
+
+  if (!response.ok) {
+    throw new Error('Failed to fetch actions');
   }
 
   return response.json();
