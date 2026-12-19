@@ -18,6 +18,7 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import MOCK_CALLS, start_outbound_call
+from app.event_intelligence import router as event_intelligence_router
 
 
 print("CAMPUSCONNECT MAIN.PY LOADED")
@@ -28,6 +29,8 @@ app = FastAPI(
     description="Backend API for CampusConnect event operations",
     version="1.1.0",
 )
+
+app.include_router(event_intelligence_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -180,7 +183,7 @@ initialize_database()
 
 
 ALLOWED_TRANSITIONS = {
-    "Pending": ["Approved", "Rejected", "Executing"],
+    "Pending": ["Approved", "Rejected"],
     "Approved": ["Executing", "Rejected"],
     "Executing": ["Completed", "Failed"],
     "Failed": ["Pending"],
@@ -406,14 +409,18 @@ def execute_action(
             ),
         )
 
-    if action.get("execution") is not None:
+    if action.get("execution") is not None and action.get("execution", {}).get("success"):
         raise HTTPException(
             status_code=409,
-            detail="This action already has an execution record.",
+            detail="This action already completed successfully.",
         )
 
     action_type = action["type"]
     now = utc_now()
+    action["status"] = "Executing"
+    action["updated_at"] = now
+    action["status_history"].append({"status": "Executing", "timestamp": now})
+    save_action(action)
 
     # A phone number opts a help incident into the outbound-call workflow.
     # Without one, the existing safe simulation behavior remains.
@@ -520,8 +527,11 @@ def execute_action(
         }
 
     action["execution"] = execution_record
-    action["execution_history"].append(execution_record)
+    action.setdefault("execution_history", []).append(execution_record)
+    final_status = "Completed" if execution_record["success"] else "Failed"
+    action["status"] = final_status
     action["updated_at"] = utc_now()
+    action["status_history"].append({"status": final_status, "timestamp": action["updated_at"]})
     save_action(action)
 
     return {
@@ -534,20 +544,12 @@ def execute_action(
 
 @app.post("/api/calls/outbound")
 def create_outbound_call(data: OutboundCallRequest):
-    result = start_outbound_call(
-        to_number=data.to_number,
-        participant_name=data.participant_name,
+    # Direct outbound calls bypass organizer approval. Keep this endpoint
+    # intentionally disabled; use an approved Action Queue item instead.
+    raise HTTPException(
+        status_code=409,
+        detail="Direct calls are disabled. Create an organizer action, approve it, then execute it.",
     )
-
-    if result.get("success"):
-        CALLS.append({
-            "id": f"CALL-{len(CALLS) + 1:03d}",
-            "name": data.participant_name,
-            "team": "Not assigned",
-            "status": "Queued",
-        })
-
-    return result
 
 
 @app.post("/api/participant-response")
