@@ -1,5 +1,7 @@
 
-const API_BASE_URL = 'http://127.0.0.1:8010';
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+).replace(/\/+$/, '');
 
 export interface CallRecord {
   id: string;
@@ -59,10 +61,7 @@ export async function createOutboundCall(
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      to_number,
-      participant_name,
-    }),
+    body: JSON.stringify({ to_number, participant_name }),
   });
 
   if (!response.ok) {

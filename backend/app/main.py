@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
@@ -6,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Body, FastAPI, Form, HTTPException
+from fastapi import FastAPI, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -17,7 +16,7 @@ from app.ai.voice_handler import (
     process_voice_response,
     process_eta_response,
 )
-from app.twilio_service import MOCK_CALLS, start_outbound_call
+from app.twilio_service import start_outbound_call
 
 
 print("CAMPUSCONNECT MAIN.PY LOADED")
@@ -26,7 +25,7 @@ print("CAMPUSCONNECT MAIN.PY LOADED")
 app = FastAPI(
     title="CampusConnect API",
     description="Backend API for CampusConnect event operations",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 app.add_middleware(
@@ -61,10 +60,25 @@ class ActionStatusUpdate(BaseModel):
     ]
 
 
-class ActionExecutionRequest(BaseModel):
-    to_number: str | None = None
-    participant_name: str = "Participant"
-    confirm_real_call: bool = False
+class RoomChangeCreate(BaseModel):
+    team: str
+    current: str
+    requested: str
+    status: Literal[
+        "Pending approval",
+        "Approved",
+        "Notification sent",
+        "Completed",
+    ] = "Pending approval"
+
+
+class RoomChangeUpdate(BaseModel):
+    status: Literal[
+        "Pending approval",
+        "Approved",
+        "Notification sent",
+        "Completed",
+    ]
 
 
 CALLS = [
@@ -128,6 +142,22 @@ def initialize_database():
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS incidents (
+                incident_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS room_changes (
+                room_change_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+            """
+        )
 
         action_rows = connection.execute(
             "SELECT data FROM actions ORDER BY rowid"
@@ -164,6 +194,46 @@ def save_voice_outcome(outcome: dict):
     VOICE_OUTCOMES.append(outcome)
 
 
+def save_incident(incident: dict):
+    with get_db_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO incidents (incident_id, data)
+            VALUES (?, ?)
+            ON CONFLICT(incident_id) DO UPDATE SET data = excluded.data
+            """,
+            (incident["id"], json.dumps(incident)),
+        )
+
+
+def get_incident_records():
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            "SELECT data FROM incidents ORDER BY rowid DESC"
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
+
+
+def save_room_change(room_change: dict):
+    with get_db_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO room_changes (room_change_id, data)
+            VALUES (?, ?)
+            ON CONFLICT(room_change_id) DO UPDATE SET data = excluded.data
+            """,
+            (room_change["id"], json.dumps(room_change)),
+        )
+
+
+def get_room_change_records():
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            "SELECT data FROM room_changes ORDER BY rowid DESC"
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
+
+
 def next_action_id():
     highest_number = 0
     for action in ACTIONS:
@@ -173,6 +243,28 @@ def next_action_id():
         except (KeyError, ValueError, AttributeError):
             continue
     return f"ACTION-{highest_number + 1:03d}"
+
+
+def next_incident_id():
+    highest_number = 0
+    for incident in get_incident_records():
+        try:
+            number = int(incident["id"].split("-")[-1])
+            highest_number = max(highest_number, number)
+        except (KeyError, ValueError, AttributeError):
+            continue
+    return f"INC-{highest_number + 1:03d}"
+
+
+def next_room_change_id():
+    highest_number = 0
+    for item in get_room_change_records():
+        try:
+            number = int(item["id"].split("-")[-1])
+            highest_number = max(highest_number, number)
+        except (KeyError, ValueError, AttributeError):
+            continue
+    return f"ROOM-{highest_number + 1:03d}"
 
 
 # Load previously saved records whenever the API starts.
@@ -191,6 +283,36 @@ ALLOWED_TRANSITIONS = {
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def create_incident_from_action(action: dict):
+    """Create a persisted dashboard incident from an actionable participant report."""
+    action_type = action.get("type")
+    if action_type not in {"help_incident", "organizer_review"}:
+        return None
+
+    existing = get_incident_records()
+    incident = {
+        "id": next_incident_id(),
+        "type": (
+            "Participant assistance"
+            if action_type == "help_incident"
+            else "Participant attendance review"
+        ),
+        "team": "Unassigned",
+        "priority": "High" if action_type == "help_incident" else "Medium",
+        "status": "Detected",
+        "action": action.get("description", "Organizer review required."),
+        "timeline": [
+            "Participant response received",
+            f"Action {action.get('id')} created",
+        ],
+        "action_id": action.get("id"),
+        "created_at": utc_now(),
+        "updated_at": utc_now(),
+    }
+    save_incident(incident)
+    return incident
 
 
 def create_action(
@@ -222,6 +344,10 @@ def create_action(
 
     ACTIONS.append(action)
     save_action(action)
+
+    if action_type in {"help_incident", "organizer_review"}:
+        create_incident_from_action(action)
+
     return action
 
 
@@ -289,16 +415,12 @@ def generate_actions(result: dict) -> list:
 
 @app.get("/")
 def home():
-    return {
-        "message": "CampusConnect API is running"
-    }
+    return {"message": "CampusConnect API is running"}
 
 
 @app.get("/health")
 def health():
-    return {
-        "status": "healthy"
-    }
+    return {"status": "healthy"}
 
 
 @app.get("/api/calls")
@@ -316,6 +438,57 @@ def get_actions():
     return ACTIONS
 
 
+@app.get("/api/incidents")
+def get_incidents():
+    return get_incident_records()
+
+
+@app.get("/api/room-changes")
+def get_room_changes():
+    return get_room_change_records()
+
+
+@app.post("/api/room-changes")
+def create_room_change(data: RoomChangeCreate):
+    if not data.team.strip() or not data.current.strip() or not data.requested.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Team, current room, and requested room are required.",
+        )
+
+    now = utc_now()
+    room_change = {
+        "id": next_room_change_id(),
+        "team": data.team.strip(),
+        "current": data.current.strip(),
+        "requested": data.requested.strip(),
+        "status": data.status,
+        "created_at": now,
+        "updated_at": now,
+    }
+    save_room_change(room_change)
+    return room_change
+
+
+@app.patch("/api/room-changes/{room_change_id}/status")
+def update_room_change_status(
+    room_change_id: str,
+    data: RoomChangeUpdate,
+):
+    room_changes = get_room_change_records()
+    room_change = next(
+        (item for item in room_changes if item["id"] == room_change_id),
+        None,
+    )
+    if room_change is None:
+        raise HTTPException(status_code=404, detail="Room change not found.")
+
+    room_change["status"] = data.status
+    room_change["updated_at"] = utc_now()
+    save_room_change(room_change)
+    return {"success": True, "room_change": room_change}
+
+
 @app.get("/api/actions/{action_id}")
 def get_action(action_id: str):
     action = next(
@@ -324,10 +497,7 @@ def get_action(action_id: str):
     )
 
     if action is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Action not found",
-        )
+        raise HTTPException(status_code=404, detail="Action not found")
 
     return action
 
@@ -343,18 +513,12 @@ def update_action_status(
     )
 
     if action is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Action not found",
-        )
+        raise HTTPException(status_code=404, detail="Action not found")
 
     current_status = action["status"]
     requested_status = data.status
 
-    allowed_statuses = ALLOWED_TRANSITIONS.get(
-        current_status,
-        [],
-    )
+    allowed_statuses = ALLOWED_TRANSITIONS.get(current_status, [])
 
     if requested_status not in allowed_statuses:
         raise HTTPException(
@@ -367,10 +531,8 @@ def update_action_status(
         )
 
     now = utc_now()
-
     action["status"] = requested_status
     action["updated_at"] = now
-
     action["status_history"].append({
         "status": requested_status,
         "timestamp": now,
@@ -385,10 +547,7 @@ def update_action_status(
 
 
 @app.post("/api/actions/{action_id}/execute")
-def execute_action(
-    action_id: str,
-    data: ActionExecutionRequest = Body(default=ActionExecutionRequest()),
-):
+def execute_action(action_id: str):
     action = next(
         (item for item in ACTIONS if item["id"] == action_id),
         None,
@@ -413,120 +572,48 @@ def execute_action(
         )
 
     action_type = action["type"]
-    now = utc_now()
 
-    # A phone number opts a help incident into the outbound-call workflow.
-    # Without one, the existing safe simulation behavior remains.
-    if action_type == "help_incident" and data.to_number:
-        to_number = data.to_number.strip()
-
-        if not to_number.startswith("+") or not to_number[1:].isdigit():
-            raise HTTPException(
-                status_code=422,
-                detail="Enter the phone number in international format, e.g. +14155550123.",
-            )
-
-        # Real calls require explicit request confirmation AND MOCK_CALLS=false.
-        if not MOCK_CALLS and not data.confirm_real_call:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Real calls are disabled for this request. Set "
-                    "confirm_real_call=true only when you explicitly intend "
-                    "to place a real call."
-                ),
-            )
-
-        call_result = start_outbound_call(
-            to_number=to_number,
-            participant_name=data.participant_name,
+    if action_type == "help_incident":
+        outcome = (
+            "Simulation successful: assistance request for "
+            f"{action.get('room_number') or 'an unspecified location'} "
+            "was prepared for the event operations team."
         )
-
-        call_success = bool(call_result.get("success"))
-        call_mode = call_result.get("mode", "unknown")
-        masked_number = (
-            f"{'*' * max(len(to_number) - 4, 0)}{to_number[-4:]}"
+    elif action_type == "team_notification":
+        outcome = (
+            "Simulation successful: a team notification was prepared "
+            "for delivery."
         )
-
-        if call_success:
-            execution_record = {
-                "mode": call_mode,
-                "status": "call_initiated",
-                "success": True,
-                "message": (
-                    "Mock outbound call queued successfully."
-                    if call_mode == "mock"
-                    else "Twilio accepted the outbound call request."
-                ),
-                "call_sid": call_result.get("call_sid"),
-                "to_number_masked": masked_number,
-                "started_at": now,
-                "completed_at": utc_now(),
-                "real_world_action_performed": call_mode == "twilio",
-            }
-
-            CALLS.append({
-                "id": f"CALL-{len(CALLS) + 1:03d}",
-                "name": data.participant_name,
-                "team": "Not assigned",
-                "status": call_result.get("status", "Queued"),
-            })
-        else:
-            execution_record = {
-                "mode": call_mode,
-                "status": "call_failed",
-                "success": False,
-                "message": call_result.get(
-                    "error", "Outbound call could not be started."
-                ),
-                "to_number_masked": masked_number,
-                "started_at": now,
-                "completed_at": utc_now(),
-                "real_world_action_performed": False,
-            }
-
+    elif action_type == "organizer_review":
+        outcome = (
+            "Simulation successful: the participant response was "
+            "prepared for organizer review."
+        )
     else:
-        if action_type == "help_incident":
-            outcome = (
-                "Simulation successful: assistance request for "
-                f"{action.get('room_number') or 'an unspecified location'} "
-                "was prepared for the event operations team. "
-                "No phone number was supplied, so no call was placed."
-            )
-        elif action_type == "team_notification":
-            outcome = (
-                "Simulation successful: a team notification was prepared "
-                "for delivery."
-            )
-        elif action_type == "organizer_review":
-            outcome = (
-                "Simulation successful: the participant response was "
-                "prepared for organizer review."
-            )
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported action type: {action_type}",
-            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported action type: {action_type}",
+        )
 
-        execution_record = {
-            "mode": "simulation",
-            "status": "simulated",
-            "success": True,
-            "message": outcome,
-            "started_at": now,
-            "completed_at": utc_now(),
-            "real_world_action_performed": False,
-        }
+    now = utc_now()
+    execution_record = {
+        "mode": "simulation",
+        "status": "simulated",
+        "success": True,
+        "message": outcome,
+        "started_at": now,
+        "completed_at": now,
+        "real_world_action_performed": False,
+    }
 
     action["execution"] = execution_record
     action["execution_history"].append(execution_record)
-    action["updated_at"] = utc_now()
+    action["updated_at"] = now
     save_action(action)
 
     return {
-        "success": execution_record["success"],
-        "message": "Action execution recorded.",
+        "success": True,
+        "message": "Action execution simulation completed.",
         "execution": execution_record,
         "action": action,
     }
@@ -562,12 +649,10 @@ def participant_response(data: ParticipantMessage):
         result["status"] = "processed"
 
     generated_actions = generate_actions(result)
-
     saved_result = {
         **result,
         "actions": generated_actions,
     }
-
     save_voice_outcome(saved_result)
 
     return saved_result
@@ -596,23 +681,12 @@ def voice_respond(SpeechResult: str = Form(default="")):
             'Sorry, I could not understand your response. Goodbye.'
             '</Say></Response>'
         )
-
-        return Response(
-            content=xml,
-            media_type="application/xml",
-        )
+        return Response(content=xml, media_type="application/xml")
 
     result = process_voice_response(SpeechResult)
-
-    # Turn actionable voice intents into organizer-visible Action Queue items.
-    # generate_actions() persists each created action in SQLite.
-    analysis = result["analysis"]
-    generated_actions = generate_actions(analysis)
-
     save_voice_outcome({
         "stage": "initial_response",
-        **analysis,
-        "actions": generated_actions,
+        **result["analysis"],
     })
 
     return Response(
@@ -624,7 +698,6 @@ def voice_respond(SpeechResult: str = Form(default="")):
 @app.post("/api/voice/eta")
 def voice_eta(SpeechResult: str = Form(default="")):
     result = process_eta_response(SpeechResult)
-
     save_voice_outcome({
         "stage": "eta_response",
         **result["analysis"],

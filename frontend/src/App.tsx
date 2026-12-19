@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import './App.css'
 import {
+  API_BASE_URL,
   getCalls,
   createOutboundCall,
   analyzeParticipantResponse,
@@ -113,43 +114,9 @@ function App() {
   const [actionPhoneNumbers, setActionPhoneNumbers] = useState<Record<string, string>>({})
   const [actionParticipantNames, setActionParticipantNames] = useState<Record<string, string>>({})
 
-  const [incidents] = useState<Incident[]>([
-    {
-      id: 'INC-012',
-      type: 'Missing participant',
-      team: 'Team 12',
-      priority: 'High',
-      status: 'Calling',
-      action: 'Calling missing participant to confirm ETA',
-      timeline: [
-        'Participant shortage detected',
-        'High priority assigned',
-        'Outbound call initiated',
-      ],
-    },
-    {
-      id: 'INC-013',
-      type: 'Incomplete check-in',
-      team: 'Team 08',
-      priority: 'Medium',
-      status: 'Detected',
-      action: 'Waiting for operations review',
-      timeline: ['Incomplete check-in detected'],
-    },
-    {
-      id: 'INC-014',
-      type: 'Room change',
-      team: 'Team 05',
-      priority: 'High',
-      status: 'Awaiting approval',
-      action: 'Waiting for organizer approval',
-      timeline: [
-        'Room change detected',
-        'Affected team identified',
-        'Organizer approval requested',
-      ],
-    },
-  ])
+  const [incidents, setIncidents] = useState<Incident[]>([])
+  const [incidentsLoading, setIncidentsLoading] = useState(false)
+  const [incidentsError, setIncidentsError] = useState('')
 
   const [incidentFilter, setIncidentFilter] = useState('All')
   const [selectedIncident, setSelectedIncident] = useState<string | null>(null)
@@ -189,20 +156,9 @@ function App() {
     },
   ])
 
-  const [roomChanges, setRoomChanges] = useState<RoomChange[]>([
-    {
-      team: 'Team 12',
-      current: 'Room 105',
-      requested: 'Room 210',
-      status: 'Pending approval',
-    },
-    {
-      team: 'Team 08',
-      current: 'Room 204',
-      requested: 'Room 301',
-      status: 'Pending approval',
-    },
-  ])
+  const [roomChanges, setRoomChanges] = useState<(RoomChange & { id: string })[]>([])
+  const [roomChangesLoading, setRoomChangesLoading] = useState(false)
+  const [roomChangesError, setRoomChangesError] = useState('')
 
   async function loadCalls() {
     setCallsLoading(true)
@@ -236,6 +192,76 @@ function App() {
     }
   }
 
+  async function loadIncidents() {
+    setIncidentsLoading(true)
+    setIncidentsError('')
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/incidents`)
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.detail || 'Could not load incidents')
+      }
+
+      setIncidents(data)
+    } catch (error) {
+      setIncidentsError(
+        error instanceof Error ? error.message : 'Could not load incidents'
+      )
+    } finally {
+      setIncidentsLoading(false)
+    }
+  }
+
+  async function loadRoomChanges() {
+    setRoomChangesLoading(true)
+    setRoomChangesError('')
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/room-changes`)
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.detail || 'Could not load room changes')
+      }
+
+      setRoomChanges(data)
+    } catch (error) {
+      setRoomChangesError(
+        error instanceof Error ? error.message : 'Could not load room changes'
+      )
+    } finally {
+      setRoomChangesLoading(false)
+    }
+  }
+
+  async function advanceRoomChange(id: string, status: RoomChange['status']) {
+    setRoomChangesError('')
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/room-changes/${encodeURIComponent(id)}/status`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        }
+      )
+      const result = await response.json()
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not update room change')
+      }
+
+      await loadRoomChanges()
+    } catch (error) {
+      setRoomChangesError(
+        error instanceof Error ? error.message : 'Could not update room change'
+      )
+    }
+  }
+
   async function handleActionStatusUpdate(
     actionId: string,
     status: 'Approved' | 'Rejected'
@@ -245,7 +271,7 @@ function App() {
 
     try {
       const response = await fetch(
-        `http://127.0.0.1:8010/api/actions/${encodeURIComponent(actionId)}/status`,
+        `${API_BASE_URL}/api/actions/${encodeURIComponent(actionId)}/status`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -301,7 +327,7 @@ function App() {
         : { confirm_real_call: false }
 
       const response = await fetch(
-        `http://127.0.0.1:8010/api/actions/${encodeURIComponent(action.id)}/execute`,
+        `${API_BASE_URL}/api/actions/${encodeURIComponent(action.id)}/execute`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -327,9 +353,19 @@ function App() {
 
   useEffect(() => {
     loadCalls()
+    loadIncidents()
+    loadRoomChanges()
   }, [])
 
   useEffect(() => {
+    if (activePage === 'Incidents') {
+      loadIncidents()
+    }
+
+    if (activePage === 'Room changes') {
+      loadRoomChanges()
+    }
+
     if (activePage === 'AI Tester') {
       loadParticipantResponses()
     }
@@ -429,25 +465,6 @@ function App() {
       previous.map((item) =>
         item.id === id ? { ...item, status } : item
       )
-    )
-  }
-
-  function advanceRoomChange(team: string) {
-    setRoomChanges((previous) =>
-      previous.map((item) => {
-        if (item.team !== team) return item
-
-        const index = roomStages.indexOf(item.status)
-
-        if (index === -1 || index === roomStages.length - 1) {
-          return item
-        }
-
-        return {
-          ...item,
-          status: roomStages[index + 1],
-        }
-      })
     )
   }
 
@@ -672,6 +689,18 @@ function App() {
                 <option value="Low">Low priority</option>
               </select>
             </div>
+
+            {incidentsLoading && (
+              <p className="mt-4 text-sm text-slate-400">Loading incidents...</p>
+            )}
+            {incidentsError && (
+              <p className="mt-4 rounded-lg bg-red-500/10 p-3 text-red-300">{incidentsError}</p>
+            )}
+            {!incidentsLoading && !incidentsError && incidents.length === 0 && (
+              <p className="mt-4 rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
+                No incidents have been recorded yet. Participant help and review requests will appear here.
+              </p>
+            )}
 
             <div className="mt-5 overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -1061,6 +1090,18 @@ function App() {
               Move each room-change request through its workflow.
             </p>
 
+            {roomChangesLoading && (
+              <p className="mt-4 text-sm text-slate-400">Loading room changes...</p>
+            )}
+            {roomChangesError && (
+              <p className="mt-4 rounded-lg bg-red-500/10 p-3 text-red-300">{roomChangesError}</p>
+            )}
+            {!roomChangesLoading && !roomChangesError && roomChanges.length === 0 && (
+              <p className="mt-4 rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
+                No room changes have been saved yet.
+              </p>
+            )}
+
             <div className="mt-5 space-y-5">
               {roomChanges.map((item) => {
                 const currentStage = roomStages.indexOf(item.status)
@@ -1068,7 +1109,7 @@ function App() {
 
                 return (
                   <div
-                    key={item.team}
+                    key={item.id}
                     className="rounded-lg border border-slate-800 p-5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1121,7 +1162,12 @@ function App() {
                     {!isCompleted ? (
                       <button
                         className={`${buttonClass} mt-5`}
-                        onClick={() => advanceRoomChange(item.team)}
+                        onClick={() => {
+                          const nextStage = roomStages[currentStage + 1]
+                          if (nextStage) {
+                            void advanceRoomChange(item.id, nextStage)
+                          }
+                        }}
                       >
                         {item.status === 'Pending approval' &&
                           'Approve room change'}
