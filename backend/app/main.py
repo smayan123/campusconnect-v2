@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
 import sqlite3
+import uuid
 from pathlib import Path
 from typing import Literal
 
@@ -54,14 +55,7 @@ class OutboundCallRequest(BaseModel):
 
 
 class ActionStatusUpdate(BaseModel):
-    status: Literal[
-        "Approved",
-        "Rejected",
-        "Executing",
-        "Completed",
-        "Failed",
-        "Pending",
-    ]
+    status: Literal["Approved", "Rejected", "Pending"]
 
 
 class ActionExecutionRequest(BaseModel):
@@ -184,7 +178,7 @@ initialize_database()
 
 ALLOWED_TRANSITIONS = {
     "Pending": ["Approved", "Rejected"],
-    "Approved": ["Executing", "Rejected"],
+    "Approved": ["Rejected"],
     "Executing": ["Completed", "Failed"],
     "Failed": ["Pending"],
     "Completed": [],
@@ -205,7 +199,7 @@ def create_action(
     now = utc_now()
 
     action = {
-        "id": next_action_id(),
+        "id": f"ACTION-{uuid.uuid4().hex[:12].upper()}",
         "type": action_type,
         "description": description,
         "original_message": original_message,
