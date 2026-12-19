@@ -81,26 +81,8 @@ class RoomChangeUpdate(BaseModel):
     ]
 
 
-CALLS = [
-    {
-        "id": "CALL-001",
-        "name": "Participant 12B",
-        "team": "Team 12",
-        "status": "Calling",
-    },
-    {
-        "id": "CALL-002",
-        "name": "Team Lead 08",
-        "team": "Team 08",
-        "status": "Connected",
-    },
-    {
-        "id": "CALL-003",
-        "name": "Participant 04A",
-        "team": "Team 04",
-        "status": "Waiting",
-    },
-]
+# Live call records are loaded from SQLite; no demo calls are pre-seeded.
+CALLS = []
 
 VOICE_OUTCOMES = []
 ACTIONS = []
@@ -144,6 +126,14 @@ def initialize_database():
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS calls (
+                call_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS incidents (
                 incident_id TEXT PRIMARY KEY,
                 data TEXT NOT NULL
@@ -158,7 +148,18 @@ def initialize_database():
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voice_sessions (
+                call_sid TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+            """
+        )
 
+        call_rows = connection.execute(
+            "SELECT data FROM calls ORDER BY rowid DESC"
+        ).fetchall()
         action_rows = connection.execute(
             "SELECT data FROM actions ORDER BY rowid"
         ).fetchall()
@@ -166,11 +167,27 @@ def initialize_database():
             "SELECT data FROM voice_outcomes ORDER BY id"
         ).fetchall()
 
+    CALLS.clear()
+    CALLS.extend(json.loads(row["data"]) for row in call_rows)
+
     ACTIONS.clear()
     ACTIONS.extend(json.loads(row["data"]) for row in action_rows)
 
     VOICE_OUTCOMES.clear()
     VOICE_OUTCOMES.extend(json.loads(row["data"]) for row in outcome_rows)
+
+
+
+def save_call(call: dict):
+    with get_db_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO calls (call_id, data)
+            VALUES (?, ?)
+            ON CONFLICT(call_id) DO UPDATE SET data = excluded.data
+            """,
+            (call["id"], json.dumps(call)),
+        )
 
 
 def save_action(action: dict):
@@ -232,6 +249,126 @@ def get_room_change_records():
             "SELECT data FROM room_changes ORDER BY rowid DESC"
         ).fetchall()
     return [json.loads(row["data"]) for row in rows]
+
+
+
+def get_voice_session(call_sid: str):
+    if not call_sid:
+        return None
+    with get_db_connection() as connection:
+        row = connection.execute(
+            "SELECT data FROM voice_sessions WHERE call_sid = ?",
+            (call_sid,),
+        ).fetchone()
+    return json.loads(row["data"]) if row else None
+
+
+def save_voice_session(call_sid: str, session: dict):
+    if not call_sid:
+        return
+    with get_db_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO voice_sessions (call_sid, data) VALUES (?, ?)
+            ON CONFLICT(call_sid) DO UPDATE SET data = excluded.data
+            """,
+            (call_sid, json.dumps(session)),
+        )
+
+
+def find_call_by_sid(call_sid: str):
+    if not call_sid:
+        return None
+    with get_db_connection() as connection:
+        row = connection.execute(
+            "SELECT data FROM calls WHERE call_id = ?",
+            (call_sid,),
+        ).fetchone()
+    return json.loads(row["data"]) if row else None
+
+
+def update_call_from_voice(call_sid: str, analysis: dict):
+    """Persist the latest participant outcome onto its original call record."""
+    if not call_sid:
+        return None
+    call = find_call_by_sid(call_sid)
+    if not call:
+        return None
+
+    intent = analysis.get("intent")
+    status_by_intent = {
+        "arrived": "Connected",
+        "late_arrival": "Waiting",
+        "not_attending": "Queued",
+        "help_request": "Waiting",
+    }
+    if intent in status_by_intent:
+        call["status"] = status_by_intent[intent]
+    call["voice_intent"] = intent
+    call["last_voice_message"] = analysis.get("original_message")
+    if analysis.get("eta_minutes") is not None:
+        call["eta_minutes"] = analysis["eta_minutes"]
+        call["eta_label"] = f"{analysis['eta_minutes']} min"
+    call["updatedAt"] = utc_now()
+    save_call(call)
+
+    for index, existing in enumerate(CALLS):
+        if existing.get("id") == call_sid:
+            CALLS[index] = call
+            break
+    else:
+        CALLS.insert(0, call)
+    return call
+
+
+def create_late_arrival_dispatch(analysis: dict):
+    """Create one persistent organizer dispatch action per Twilio call."""
+    call_sid = analysis.get("call_sid")
+    eta = analysis.get("eta_minutes")
+    if eta is None:
+        return None
+
+    for action in ACTIONS:
+        if (
+            action.get("type") == "late_arrival_update"
+            and action.get("call_sid") == call_sid
+        ):
+            action.update({
+                "eta_minutes": eta,
+                "description": (
+                    f"{analysis.get('participant_name', 'Participant')} from "
+                    f"{analysis.get('team', 'their team')} expects to arrive "
+                    f"in {eta} minutes. Organizer dispatch update required."
+                ),
+                "updated_at": utc_now(),
+            })
+            save_action(action)
+            return action
+
+    now = utc_now()
+    action = create_action(
+        action_type="late_arrival_update",
+        description=(
+            f"{analysis.get('participant_name', 'Participant')} from "
+            f"{analysis.get('team', 'their team')} expects to arrive "
+            f"in {eta} minutes. Organizer dispatch update required."
+        ),
+        original_message=(
+            analysis.get("original_message")
+            or analysis.get("previous_message")
+            or analysis.get("eta_message", "")
+        ),
+    )
+    action.update({
+        "call_sid": call_sid,
+        "participant_name": analysis.get("participant_name", "Participant"),
+        "team": analysis.get("team", "Not assigned"),
+        "eta_minutes": eta,
+        "created_at": now,
+        "updated_at": now,
+    })
+    save_action(action)
+    return action
 
 
 def next_action_id():
@@ -425,12 +562,26 @@ def health():
 
 @app.get("/api/calls")
 def get_calls():
-    return CALLS
+    # Return persisted call attempts newest first.
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            "SELECT data FROM calls ORDER BY rowid DESC"
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
 
 
 @app.get("/api/voice/outcomes")
 def get_voice_outcomes():
     return VOICE_OUTCOMES
+
+
+@app.get("/api/voice/sessions")
+def get_voice_sessions():
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            "SELECT data FROM voice_sessions ORDER BY rowid DESC"
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
 
 
 @app.get("/api/actions")
@@ -589,6 +740,12 @@ def execute_action(action_id: str):
             "Simulation successful: the participant response was "
             "prepared for organizer review."
         )
+    elif action_type == "late_arrival_update":
+        outcome = (
+            "Simulation successful: the organizer dispatch queue was updated "
+            f"with an ETA of {action.get('eta_minutes')} minutes for "
+            f"{action.get('participant_name', 'the participant')}."
+        )
     else:
         raise HTTPException(
             status_code=400,
@@ -627,12 +784,22 @@ def create_outbound_call(data: OutboundCallRequest):
     )
 
     if result.get("success"):
-        CALLS.append({
-            "id": f"CALL-{len(CALLS) + 1:03d}",
+        now = utc_now()
+        call_sid = result.get("call_sid")
+        call_id = call_sid or f"CALL-{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+        call_record = {
+            "id": call_id,
             "name": data.participant_name,
             "team": "Not assigned",
-            "status": "Queued",
-        })
+            "status": "Calling" if result.get("mode") == "real" else "Queued",
+            "phoneNumber": data.to_number,
+            "createdAt": now,
+            "mode": result.get("mode", "unknown"),
+            "call_sid": call_sid,
+        }
+        save_call(call_record)
+        CALLS.insert(0, call_record)
+        result["call_record"] = call_record
 
     return result
 
@@ -664,16 +831,41 @@ def get_participant_responses():
 
 
 @app.get("/api/voice/incoming")
+def voice_incoming_get():
+    return Response(content=build_voice_greeting(), media_type="application/xml")
+
+
 @app.post("/api/voice/incoming")
-def voice_incoming():
-    return Response(
-        content=build_voice_greeting(),
-        media_type="application/xml",
-    )
+def voice_incoming(CallSid: str = Form(default=""), From: str = Form(default="")):
+    call_record = find_call_by_sid(CallSid)
+    if call_record:
+        call_record["status"] = "Connected"
+        call_record["connectedAt"] = utc_now()
+        call_record["updatedAt"] = utc_now()
+        save_call(call_record)
+        for index, existing in enumerate(CALLS):
+            if existing.get("id") == CallSid:
+                CALLS[index] = call_record
+                break
+    session = {
+        "call_sid": CallSid,
+        "participant_name": (call_record or {}).get("name", "Participant"),
+        "team": (call_record or {}).get("team", "Not assigned"),
+        "phone_number": From or (call_record or {}).get("phoneNumber"),
+        "stage": "awaiting_initial_response",
+        "last_intent": None,
+        "eta_minutes": None,
+        "updated_at": utc_now(),
+    }
+    save_voice_session(CallSid, session)
+    return Response(content=build_voice_greeting(), media_type="application/xml")
 
 
 @app.post("/api/voice/respond")
-def voice_respond(SpeechResult: str = Form(default="")):
+def voice_respond(
+    SpeechResult: str = Form(default=""),
+    CallSid: str = Form(default=""),
+):
     if not SpeechResult.strip():
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -683,27 +875,83 @@ def voice_respond(SpeechResult: str = Form(default="")):
         )
         return Response(content=xml, media_type="application/xml")
 
+    session = get_voice_session(CallSid) or {
+        "call_sid": CallSid,
+        "participant_name": (find_call_by_sid(CallSid) or {}).get("name", "Participant"),
+        "team": (find_call_by_sid(CallSid) or {}).get("team", "Not assigned"),
+        "stage": "awaiting_initial_response",
+        "eta_minutes": None,
+    }
     result = process_voice_response(SpeechResult)
+    analysis = result["analysis"]
+    analysis["participant_name"] = session.get("participant_name", "Participant")
+    analysis["team"] = session.get("team", "Not assigned")
+    analysis["call_sid"] = CallSid
+
+    session["last_intent"] = analysis.get("intent")
+    session["last_message"] = SpeechResult
+    session["updated_at"] = utc_now()
+    if analysis.get("intent") == "late_arrival" and analysis.get("eta_minutes") is None:
+        session["stage"] = "awaiting_eta"
+    else:
+        session["stage"] = "response_recorded"
+        session["eta_minutes"] = analysis.get("eta_minutes")
+    save_voice_session(CallSid, session)
+
+    update_call_from_voice(CallSid, analysis)
+    generated_actions = generate_actions(analysis)
+    if analysis.get("intent") == "late_arrival" and analysis.get("eta_minutes") is not None:
+        dispatch_action = create_late_arrival_dispatch(analysis)
+        if dispatch_action:
+            generated_actions.append(dispatch_action)
     save_voice_outcome({
         "stage": "initial_response",
-        **result["analysis"],
+        **analysis,
+        "actions": generated_actions,
+        "session_stage": session["stage"],
     })
-
-    return Response(
-        content=result["twiml"],
-        media_type="application/xml",
-    )
+    return Response(content=result["twiml"], media_type="application/xml")
 
 
 @app.post("/api/voice/eta")
-def voice_eta(SpeechResult: str = Form(default="")):
+def voice_eta(
+    SpeechResult: str = Form(default=""),
+    CallSid: str = Form(default=""),
+):
+    session = get_voice_session(CallSid)
+    if not session:
+        session = {
+            "call_sid": CallSid,
+            "participant_name": "Participant",
+            "team": "Not assigned",
+            "stage": "awaiting_eta",
+        }
+
     result = process_eta_response(SpeechResult)
-    save_voice_outcome({
-        "stage": "eta_response",
-        **result["analysis"],
+    analysis = result["analysis"]
+    analysis.update({
+        "participant_name": session.get("participant_name", "Participant"),
+        "team": session.get("team", "Not assigned"),
+        "call_sid": CallSid,
+        "previous_message": session.get("last_message"),
     })
 
-    return Response(
-        content=result["twiml"],
-        media_type="application/xml",
-    )
+    session["eta_minutes"] = analysis.get("eta_minutes")
+    session["eta_message"] = SpeechResult
+    session["stage"] = "eta_recorded" if analysis.get("eta_minutes") is not None else "eta_needs_review"
+    session["updated_at"] = utc_now()
+    save_voice_session(CallSid, session)
+
+    update_call_from_voice(CallSid, analysis)
+    generated_actions = generate_actions(analysis)
+    if analysis.get("eta_minutes") is not None:
+        dispatch_action = create_late_arrival_dispatch(analysis)
+        if dispatch_action:
+            generated_actions.append(dispatch_action)
+    save_voice_outcome({
+        "stage": "eta_response",
+        **analysis,
+        "actions": generated_actions,
+        "session_stage": session["stage"],
+    })
+    return Response(content=result["twiml"], media_type="application/xml")
