@@ -49,6 +49,8 @@ type RoomChange = {
     | 'Completed'
 }
 
+type CallStatus = 'Calling' | 'Connected' | 'Waiting' | 'Queued'
+
 const navigation: Page[] = [
   'Overview',
   'Incidents',
@@ -65,12 +67,20 @@ const roomStages: RoomChange['status'][] = [
   'Completed',
 ]
 
+const callStatuses: CallStatus[] = [
+  'Calling',
+  'Connected',
+  'Waiting',
+  'Queued',
+]
+
 function App() {
   const [activePage, setActivePage] = useState<Page>('Overview')
 
   const [calls, setCalls] = useState<DetailedCall[]>([])
   const [callsLoading, setCallsLoading] = useState(false)
   const [callsError, setCallsError] = useState('')
+  const [callFilter, setCallFilter] = useState('All')
 
   const [incidents] = useState<Incident[]>([
     {
@@ -271,6 +281,18 @@ function App() {
     )
   }
 
+  function getCallCount(status: CallStatus) {
+    return calls.filter(
+      (call) => String(call.status).toLowerCase() === status.toLowerCase()
+    ).length
+  }
+
+  const filteredCalls = calls.filter(
+    (call) =>
+      callFilter === 'All' ||
+      String(call.status).toLowerCase() === callFilter.toLowerCase()
+  )
+
   const cardClass =
     'rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-sm'
 
@@ -416,12 +438,6 @@ function App() {
                       </div>
                     </div>
                   ))}
-
-                {incidents.every((i) => i.status === 'Resolved') && (
-                  <p className="text-sm text-emerald-400">
-                    No active incidents. Everything is resolved!
-                  </p>
-                )}
               </div>
             </section>
 
@@ -538,16 +554,6 @@ function App() {
                     ))}
                 </tbody>
               </table>
-
-              {incidents.filter(
-                (incident) =>
-                  incidentFilter === 'All' ||
-                  incident.priority === incidentFilter
-              ).length === 0 && (
-                <p className="p-4 text-slate-400">
-                  No incidents found for this priority.
-                </p>
-              )}
             </div>
 
             {selectedIncident && (
@@ -591,6 +597,36 @@ function App() {
         {/* LIVE CALLS */}
         {activePage === 'Live calls' && (
           <div className="space-y-6">
+            {/* CALL STATUS SUMMARY */}
+            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {callStatuses.map((status) => (
+                <button
+                  key={status}
+                  onClick={() =>
+                    setCallFilter(
+                      callFilter === status ? 'All' : status
+                    )
+                  }
+                  className={`rounded-xl border p-5 text-left transition ${
+                    callFilter === status
+                      ? 'border-cyan-400 bg-cyan-500/10'
+                      : 'border-slate-800 bg-slate-900 hover:border-cyan-500/50'
+                  }`}
+                >
+                  <p className="text-sm text-slate-400">
+                    {status} calls
+                  </p>
+                  <p className="mt-3 text-3xl font-bold text-cyan-300">
+                    {getCallCount(status)}
+                  </p>
+                  <p className="mt-2 text-xs text-slate-500">
+                    Click to filter
+                  </p>
+                </button>
+              ))}
+            </section>
+
+            {/* CALL HISTORY */}
             <section className={cardClass}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -598,17 +634,33 @@ function App() {
                     Live call records
                   </h3>
                   <p className="mt-1 text-sm text-slate-400">
-                    Loaded from the CampusConnect backend.
+                    Review participant call history and status.
                   </p>
                 </div>
 
-                <button
-                  className={buttonClass}
-                  onClick={loadCalls}
-                  disabled={callsLoading}
-                >
-                  {callsLoading ? 'Loading...' : 'Refresh calls'}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={callFilter}
+                    onChange={(event) =>
+                      setCallFilter(event.target.value)
+                    }
+                    className="rounded-lg border border-slate-700 bg-slate-950 p-2 text-white"
+                  >
+                    <option value="All">All calls</option>
+                    <option value="Calling">Calling</option>
+                    <option value="Connected">Connected</option>
+                    <option value="Waiting">Waiting</option>
+                    <option value="Queued">Queued</option>
+                  </select>
+
+                  <button
+                    className={buttonClass}
+                    onClick={loadCalls}
+                    disabled={callsLoading}
+                  >
+                    {callsLoading ? 'Loading...' : 'Refresh calls'}
+                  </button>
+                </div>
               </div>
 
               {callsLoading && (
@@ -638,10 +690,10 @@ function App() {
                     </thead>
 
                     <tbody>
-                      {calls.map((call) => (
+                      {filteredCalls.map((call) => (
                         <tr
                           key={call.id}
-                          className="border-b border-slate-800"
+                          className="border-b border-slate-800 hover:bg-slate-800/50"
                         >
                           <td className="p-3">{call.id}</td>
                           <td className="p-3">{call.name}</td>
@@ -649,8 +701,10 @@ function App() {
                             {call.phoneNumber || '—'}
                           </td>
                           <td className="p-3">{call.team}</td>
-                          <td className="p-3 text-cyan-300">
-                            {call.status}
+                          <td className="p-3">
+                            <span className="rounded-full bg-cyan-500/10 px-3 py-1 text-cyan-300">
+                              {call.status}
+                            </span>
                           </td>
                           <td className="p-3 text-slate-400">
                             {call.createdAt || '—'}
@@ -660,15 +714,20 @@ function App() {
                     </tbody>
                   </table>
 
-                  {calls.length === 0 && (
+                  {filteredCalls.length === 0 && (
                     <p className="p-4 text-slate-400">
-                      No call records found.
+                      No calls found for this status.
                     </p>
                   )}
                 </div>
               )}
+
+              <p className="mt-4 text-xs text-slate-500">
+                Showing {filteredCalls.length} of {calls.length} call records.
+              </p>
             </section>
 
+            {/* CREATE OUTBOUND CALL */}
             <section className={cardClass}>
               <h3 className="text-lg font-semibold">
                 Create outbound call
