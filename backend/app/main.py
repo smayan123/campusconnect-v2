@@ -176,11 +176,42 @@ def initialize_database():
             "SELECT data FROM voice_outcomes ORDER BY id"
         ).fetchall()
 
+        # Persisted Executing rows were interrupted by a process restart.
+        # Mark them Failed so they can be deliberately re-approved and retried.
+        action_records = []
+        for row in action_rows:
+            action = json.loads(row["data"])
+            if action.get("status") == "Executing":
+                recovered_at = datetime.now(timezone.utc).isoformat()
+                interrupted = {
+                    "mode": "simulation",
+                    "status": "interrupted",
+                    "success": False,
+                    "message": "Execution was interrupted by a server restart. Re-approve before retrying.",
+                    "started_at": action.get("execution_started_at"),
+                    "completed_at": recovered_at,
+                    "real_world_action_performed": False,
+                }
+                action["status"] = "Failed"
+                action["execution"] = interrupted
+                action.setdefault("execution_history", []).append(interrupted)
+                action.setdefault("status_history", []).append({
+                    "status": "Failed",
+                    "timestamp": recovered_at,
+                })
+                action["updated_at"] = recovered_at
+                action.pop("execution_started_at", None)
+                connection.execute(
+                    "UPDATE actions SET data=? WHERE action_id=?",
+                    (json.dumps(action), action["id"]),
+                )
+            action_records.append(action)
+
     CALLS.clear()
     CALLS.extend(json.loads(row["data"]) for row in call_rows)
 
     with ACTIONS_LOCK:
-        ACTIONS[:] = [json.loads(row["data"]) for row in action_rows]
+        ACTIONS[:] = action_records
 
     VOICE_OUTCOMES.clear()
     VOICE_OUTCOMES.extend(json.loads(row["data"]) for row in outcome_rows)
@@ -800,6 +831,7 @@ def execute_action(action_id: str):
 
             started_at = utc_now()
             action["status"] = "Executing"
+            action["execution_started_at"] = started_at
             action["updated_at"] = started_at
             action.setdefault("status_history", []).append({
                 "status": "Executing",
@@ -850,6 +882,7 @@ def execute_action(action_id: str):
                 )
             latest["execution"] = execution_record
             latest.setdefault("execution_history", []).append(execution_record)
+            latest.pop("execution_started_at", None)
             latest["status"] = "Completed"
             latest["updated_at"] = completed_at
             latest.setdefault("status_history", []).append({
