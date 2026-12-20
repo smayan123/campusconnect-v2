@@ -104,3 +104,43 @@ def test_common_spoken_eta_numbers_include_twelve_fifty_and_half_hour():
     assert parse_eta_minutes("fifty minutes") == 50
     assert parse_eta_minutes("half an hour") == 30
     assert parse_eta_minutes("half hour") == 30
+
+
+
+def test_twilio_eta_callback_creates_one_persisted_action(isolated_database):
+    call_sid = "CA_INTEGRATION_001"
+    call = {
+        "id": call_sid,
+        "call_sid": call_sid,
+        "name": "Asha",
+        "team": "Team 12",
+        "status": "Queued",
+        "phoneNumber": "+919999999999",
+    }
+    main.save_call(call)
+    main.CALLS[:] = [call]
+
+    # The first voice turn asks for an ETA; the second records it.
+    main.voice_respond(SpeechResult="I am running late", CallSid=call_sid)
+    session = main.get_voice_session(call_sid)
+    assert session and session["stage"] == "awaiting_eta"
+
+    main.voice_eta(SpeechResult="1.5 hours", CallSid=call_sid)
+    actions = [
+        action for action in main.get_actions()
+        if action.get("type") == "late_arrival_update"
+    ]
+    assert len(actions) == 1
+    assert actions[0]["call_sid"] == call_sid
+    assert actions[0]["eta_minutes"] == 90
+    assert main.find_call_by_sid(call_sid)["eta_minutes"] == 90
+
+    # A retried Twilio callback updates the same action instead of duplicating it.
+    main.voice_eta(SpeechResult="2 hours", CallSid=call_sid)
+    actions = [
+        action for action in main.get_actions()
+        if action.get("type") == "late_arrival_update"
+    ]
+    assert len(actions) == 1
+    assert actions[0]["eta_minutes"] == 120
+    assert main.find_call_by_sid(call_sid)["eta_minutes"] == 120
