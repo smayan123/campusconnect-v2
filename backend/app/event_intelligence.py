@@ -8,14 +8,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter(tags=["event intelligence"])
@@ -174,7 +175,20 @@ class RoomChangeCreate(BaseModel):
 
 
 class AcknowledgeRequest(BaseModel):
+    # Retained for API compatibility; the server never trusts this caller-supplied identity.
     acknowledged_by: str = Field(default="team lead", min_length=1)
+
+
+def _require_organizer_token(token: str | None) -> str:
+    expected = os.getenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Room acknowledgements are disabled until CAMPUSCONNECT_ORGANIZER_TOKEN is configured.",
+        )
+    if not token or not secrets.compare_digest(token, expected):
+        raise HTTPException(status_code=401, detail="A valid organizer token is required.")
+    return "organizer"
 
 
 def parse_eta_minutes(text: str | None) -> int | None:
@@ -188,7 +202,7 @@ def parse_eta_minutes(text: str | None) -> int | None:
     words = {
         "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
         "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-        "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+        "fifteen": 15, "twenty five": 25, "twenty": 20, "thirty": 30, "forty": 40,
         "forty five": 45, "sixty": 60,
     }
     for phrase, number in sorted(words.items(), key=lambda item: -len(item[0])):
@@ -197,12 +211,17 @@ def parse_eta_minutes(text: str | None) -> int | None:
     hours = re.search(r"\b(\d+(?:\.\d+)?)\s*(hours?|hrs?)\b", s)
     minutes = re.search(r"\b(\d+(?:\.\d+)?)\s*(minutes?|mins?)\b", s)
     if hours or minutes:
-        total = Decimal("0")
-        if hours:
-            total += Decimal(hours.group(1)) * Decimal(60)
-        if minutes:
-            total += Decimal(minutes.group(1))
-        rounded = int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        try:
+            total = Decimal("0")
+            if hours:
+                total += Decimal(hours.group(1)) * Decimal(60)
+            if minutes:
+                total += Decimal(minutes.group(1))
+            if not total.is_finite() or total <= 0 or total > Decimal(24 * 60):
+                return None
+            rounded = int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        except (InvalidOperation, ValueError, OverflowError):
+            return None
         return rounded if 0 < rounded <= 24 * 60 else None
 
     # Bare values are accepted only after explicit ETA context and only when
@@ -211,7 +230,7 @@ def parse_eta_minutes(text: str | None) -> int | None:
         return None
     bare = re.search(
         r"\b(?:in|within|after)\s+(\d{1,3})(?![\w:])"
-        r"(?!\s*(?:am|pm|days?|hours?|hrs?|seconds?|secs?))",
+        r"(?!\s*(?:am|pm|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|weeks?|months?|years?))",
         s,
     )
     if bare:
@@ -354,15 +373,18 @@ def record_dispatch_response(dispatch_id: str, data: DispatchResponse) -> dict[s
             raise HTTPException(404, "Dispatch not found")
         dispatch["attempts"] = int(dispatch.get("attempts", 0)) + 1
         dispatch["updated_at"] = now()
-        if data.arrived:
-            dispatch["status"] = "arrived"
-        elif data.needs_help:
-            dispatch["status"] = "needs_help"
-        elif eta is not None:
-            dispatch["status"] = "eta_received"
-            dispatch["eta_minutes"] = eta
-        else:
-            dispatch["status"] = "needs_clarification"
+        # Arrival is terminal for this dispatch. Later duplicate or vague
+        # responses remain in the timeline but cannot reopen its workflow state.
+        if dispatch.get("status") != "arrived":
+            if data.arrived:
+                dispatch["status"] = "arrived"
+            elif data.needs_help:
+                dispatch["status"] = "needs_help"
+            elif eta is not None:
+                dispatch["status"] = "eta_received"
+                dispatch["eta_minutes"] = eta
+            else:
+                dispatch["status"] = "needs_clarification"
         dispatch.setdefault("timeline", []).append({
             "event": "participant_response",
             "message": data.message,
@@ -508,7 +530,9 @@ def acknowledge_room_change(
     change_id: str,
     dispatch_id: str,
     data: AcknowledgeRequest,
+    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
 ) -> dict[str, Any]:
+    actor = _require_organizer_token(x_organizer_token)
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         change = _read_json(db, "event_room_changes", change_id)
@@ -520,9 +544,12 @@ def acknowledge_room_change(
         )
         if not item:
             raise HTTPException(404, "Team notification not found")
+
+        was_completed = change.get("status") == "completed"
         if item["status"] != "acknowledged":
             item["status"] = "acknowledged"
-            item["acknowledged_by"] = data.acknowledged_by
+            # Record the authenticated role, never an identity from the request body.
+            item["acknowledged_by"] = actor
             item["acknowledged_at"] = now()
             change["acknowledged"] = sum(
                 entry["status"] == "acknowledged" for entry in change["dispatches"]
@@ -532,12 +559,15 @@ def acknowledge_room_change(
             if change["acknowledged"] == change["total_teams"]
             else "in_progress"
         )
+        became_completed = not was_completed and change["status"] == "completed"
         _write_json(db, "event_room_changes", change_id, change)
 
-        if change["status"] == "completed":
+        # Apply the room move only on the transition to completed. This old-room
+        # check prevents a delayed acknowledgement from overwriting a newer move.
+        if became_completed:
             for entry in change["dispatches"]:
                 team = _read_json(db, "event_teams", entry["team_id"])
-                if team:
+                if team and team.get("room", "").casefold() == change["old_room"].casefold():
                     team["room"] = change["new_room"]
                     team["updated_at"] = now()
                     _write_json(db, "event_teams", team["id"], team)
