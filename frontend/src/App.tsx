@@ -147,6 +147,7 @@ function App() {
   const [roomChanges, setRoomChanges] = useState<(RoomChange & { id: string })[]>([])
   const [roomChangesLoading, setRoomChangesLoading] = useState(false)
   const [roomChangesError, setRoomChangesError] = useState('')
+  const [roomChangeUpdatingId, setRoomChangeUpdatingId] = useState<string | null>(null)
 
   async function loadCalls() {
     setCallsLoading(true)
@@ -262,6 +263,8 @@ function App() {
   }
 
   async function advanceRoomChange(id: string, status: RoomChange['status']) {
+    if (roomChangeUpdatingId === id) return
+    setRoomChangeUpdatingId(id)
     setRoomChangesError('')
 
     try {
@@ -284,6 +287,8 @@ function App() {
       setRoomChangesError(
         error instanceof Error ? error.message : 'Could not update room change'
       )
+    } finally {
+      setRoomChangeUpdatingId(null)
     }
   }
 
@@ -1182,6 +1187,7 @@ function App() {
                     {!isCompleted ? (
                       <button
                         className={`${buttonClass} mt-5`}
+                        disabled={roomChangeUpdatingId === item.id}
                         onClick={() => {
                           const nextStage = roomStages[currentStage + 1]
                           if (nextStage) {
@@ -1189,11 +1195,11 @@ function App() {
                           }
                         }}
                       >
-                        {item.status === 'Pending approval' &&
-                          'Approve room change'}
-                        {item.status === 'Approved' &&
+                        {roomChangeUpdatingId === item.id ? 'Updating…' : item.status === 'Pending approval' ?
+                          'Approve room change' : null}
+                        {roomChangeUpdatingId !== item.id && item.status === 'Approved' &&
                           'Mark notification sent'}
-                        {item.status === 'Notification sent' &&
+                        {roomChangeUpdatingId !== item.id && item.status === 'Notification sent' &&
                           'Mark as completed'}
                       </button>
                     ) : (
