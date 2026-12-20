@@ -25,6 +25,18 @@ Open `http://127.0.0.1:8000/docs` for API documentation. Set frontend `VITE_API_
 6. POST `/api/event/dispatches/{dispatch_id}/follow-up`. This creates a persisted Pending Action Queue item requiring organizer approval.
 7. POST `/api/event/room-changes` with `{"old_room":"A-204","new_room":"C-301"}`; acknowledge returned team dispatches with `/api/event/room-changes/{change_id}/ack/{dispatch_id}`.
 
+## Organizer acknowledgement security
+
+Room-change acknowledgements require a server-side organizer credential. Set
+`CAMPUSCONNECT_ORGANIZER_TOKEN` in the backend environment to a long random
+secret before running the API. Never commit the value or expose it through a
+frontend `VITE_` variable. The Event Intelligence screen asks the organizer
+to enter the token when recording acknowledgements; it is held only in page
+memory and sent in the `X-Organizer-Token` request header. The API ignores
+caller-supplied `acknowledged_by` values and records the authenticated
+organizer role. A missing server secret returns HTTP 503; an incorrect token
+returns HTTP 401.
+
 ## Safety
 
 Mock calls remain enabled by default. Direct outbound calls are rejected when real-call mode is enabled; real contact must go through organizer approval. Event dispatch and room-change fan-out create persisted queue records and do not independently send real calls or SMS. Keep Twilio credentials in environment variables, never source control. Before real deployment add Twilio signature validation, consent/opt-out handling, quiet hours, delivery callbacks and retry caps.
