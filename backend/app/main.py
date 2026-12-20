@@ -590,7 +590,12 @@ def get_voice_sessions():
 
 @app.get("/api/actions")
 def get_actions():
-    return ACTIONS
+    with get_db_connection() as connection:
+        rows = connection.execute("SELECT data FROM actions ORDER BY rowid DESC").fetchall()
+    records = [json.loads(row["data"]) for row in rows]
+    ACTIONS.clear()
+    ACTIONS.extend(records)
+    return records
 
 
 @app.get("/api/incidents")
@@ -646,6 +651,7 @@ def update_room_change_status(
 
 @app.get("/api/actions/{action_id}")
 def get_action(action_id: str):
+    get_actions()
     action = next(
         (item for item in ACTIONS if item["id"] == action_id),
         None,
@@ -747,6 +753,10 @@ def execute_action(action_id: str):
         outcome = (
             "Simulation successful: the participant response was "
             "prepared for organizer review."
+        )
+    elif action_type == "team_lead_followup":
+        outcome = (
+            "Simulation successful: team-lead follow-up was queued for organizer-approved contact."
         )
     elif action_type == "late_arrival_update":
         outcome = (
