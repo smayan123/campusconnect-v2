@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -97,7 +97,6 @@ def put(table: str, key: str, value: dict[str, Any]) -> None:
 
 def all_rows(table: str) -> list[dict[str, Any]]:
     _allowed_table(table)
-    key = "action_id" if table == "actions" else "id"
     with connect() as db:
         rows = db.execute(
             f"SELECT data FROM {table} ORDER BY rowid DESC"
@@ -250,7 +249,8 @@ def seed_demo() -> dict[str, Any]:
              {"id": "P04-A", "name": "Anya", "phone": "+910000000041", "status": "present"}]},
     ]
     for team in teams:
-        put("event_teams", team["id"], team)
+        if get_row("event_teams", team["id"]) is None:
+            put("event_teams", team["id"], team)
     return {"success": True, "teams_seeded": len(teams), "mode": "synthetic_demo"}
 
 
