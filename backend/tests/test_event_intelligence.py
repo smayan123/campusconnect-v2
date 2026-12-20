@@ -185,3 +185,109 @@ def test_new_dispatch_does_not_reopen_an_arrived_incident(isolated_database):
     event.dispatch_incident(incident["id"])
     saved_incident = event.get_row("event_incidents", incident["id"])
     assert saved_incident["status"] == "arrived"
+
+
+def test_event_eta_rejects_weeks_and_parses_twenty_five():
+    assert event.parse_eta_minutes("I will be back in 2 weeks") is None
+    assert event.parse_eta_minutes("twenty five minutes") == 25
+
+
+def test_event_eta_rejects_extremely_large_values_without_crashing():
+    assert event.parse_eta_minutes(f"{'9' * 80} minutes") is None
+
+
+def test_arrived_dispatch_is_terminal_for_later_vague_responses(isolated_database):
+    _, dispatch = _create_team12_incident()
+    event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="I have arrived", arrived=True),
+    )
+    result = event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="Thanks, see you there"),
+    )
+    assert result["dispatch"]["status"] == "arrived"
+    assert result["organizer_action_required"] is False
+
+
+def test_room_ack_requires_organizer_secret_and_ignores_claimed_identity(isolated_database, monkeypatch):
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "test-organizer-secret")
+    event.seed_demo()
+    change = event.create_room_change(event.RoomChangeCreate(old_room="A-204", new_room="B-101"))
+    notification = change["dispatches"][0]
+
+    with pytest.raises(HTTPException) as exc:
+        event.acknowledge_room_change(
+            change["id"], notification["id"],
+            event.AcknowledgeRequest(acknowledged_by="attacker"),
+            x_organizer_token="wrong-token",
+        )
+    assert exc.value.status_code == 401
+
+    acknowledged = event.acknowledge_room_change(
+        change["id"], notification["id"],
+        event.AcknowledgeRequest(acknowledged_by="attacker"),
+        x_organizer_token="test-organizer-secret",
+    )
+    assert acknowledged["dispatches"][0]["acknowledged_by"] == "organizer"
+
+
+def test_room_ack_fails_closed_when_organizer_secret_is_not_configured(isolated_database, monkeypatch):
+    monkeypatch.delenv("CAMPUSCONNECT_ORGANIZER_TOKEN", raising=False)
+    event.seed_demo()
+    change = event.create_room_change(event.RoomChangeCreate(old_room="A-204", new_room="B-101"))
+
+    with pytest.raises(HTTPException) as exc:
+        event.acknowledge_room_change(
+            change["id"], change["dispatches"][0]["id"], event.AcknowledgeRequest()
+        )
+    assert exc.value.status_code == 503
+
+
+def test_replayed_old_ack_cannot_revert_a_newer_room_assignment(isolated_database, monkeypatch):
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "test-organizer-secret")
+    event.seed_demo()
+    token = "test-organizer-secret"
+
+    old_change = event.create_room_change(event.RoomChangeCreate(old_room="A-204", new_room="B-101"))
+    for item in old_change["dispatches"]:
+        event.acknowledge_room_change(
+            old_change["id"], item["id"], event.AcknowledgeRequest(),
+            x_organizer_token=token,
+        )
+    assert event.get_row("event_teams", "TEAM-12")["room"] == "B-101"
+
+    new_change = event.create_room_change(event.RoomChangeCreate(old_room="B-101", new_room="C-300"))
+    for item in new_change["dispatches"]:
+        event.acknowledge_room_change(
+            new_change["id"], item["id"], event.AcknowledgeRequest(),
+            x_organizer_token=token,
+        )
+    assert event.get_row("event_teams", "TEAM-12")["room"] == "C-300"
+
+    event.acknowledge_room_change(
+        old_change["id"], old_change["dispatches"][0]["id"],
+        event.AcknowledgeRequest(acknowledged_by="forged identity"),
+        x_organizer_token=token,
+    )
+    assert event.get_row("event_teams", "TEAM-12")["room"] == "C-300"
+
+
+def test_startup_recovers_actions_left_executing(isolated_database):
+    _, dispatch = _create_team12_incident()
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    main.update_action_status(action["id"], main.ActionStatusUpdate(status="Approved"))
+    interrupted = main.get_action(action["id"])
+    interrupted["status"] = "Executing"
+    interrupted["execution_started_at"] = "2026-12-20T10:00:00+00:00"
+    with main.get_db_connection() as connection:
+        connection.execute(
+            "UPDATE actions SET data=? WHERE action_id=?",
+            (__import__("json").dumps(interrupted), action["id"]),
+        )
+
+    main.initialize_database()
+    recovered = main.get_action(action["id"])
+    assert recovered["status"] == "Failed"
+    assert recovered["execution"]["success"] is False
+    assert "server restart" in recovered["execution"]["message"]
