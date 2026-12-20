@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from 'react'
 import './App.css'
+import EventOperations from './EventOperations'
 import {
   API_BASE_URL,
   getCalls,
@@ -16,6 +17,7 @@ import {
 
 type Page =
   | 'Overview'
+  | 'Event Intelligence'
   | 'Incidents'
   | 'Live calls'
   | 'Approvals'
@@ -74,6 +76,7 @@ type CallStatus = 'Calling' | 'Connected' | 'Waiting' | 'Queued'
 
 const navigation: Page[] = [
   'Overview',
+  'Event Intelligence',
   'Incidents',
   'Live calls',
   'Approvals',
@@ -138,23 +141,6 @@ function App() {
     useState<ParticipantAnalysis[]>([])
   const [responsesLoading, setResponsesLoading] = useState(false)
   const [responsesError, setResponsesError] = useState('')
-
-  const [approvals, setApprovals] = useState([
-    {
-      id: 1,
-      team: 'Team 12',
-      request: 'Additional space required',
-      room: 'Room 301',
-      status: 'Pending',
-    },
-    {
-      id: 2,
-      team: 'Team 08',
-      request: 'Room change requested',
-      room: 'Room 204',
-      status: 'Pending',
-    },
-  ])
 
   const [roomChanges, setRoomChanges] = useState<(RoomChange & { id: string })[]>([])
   const [roomChangesLoading, setRoomChangesLoading] = useState(false)
@@ -355,6 +341,7 @@ function App() {
     loadCalls()
     loadIncidents()
     loadRoomChanges()
+    loadActions()
   }, [])
 
   useEffect(() => {
@@ -374,7 +361,7 @@ function App() {
       loadParticipantResponses()
     }
 
-    if (activePage === 'Action Queue') {
+    if (activePage === 'Approvals' || activePage === 'Action Queue') {
       loadActions()
     }
   }, [activePage])
@@ -451,17 +438,6 @@ function App() {
     } finally {
       setAiLoading(false)
     }
-  }
-
-  function updateApproval(
-    id: number,
-    status: 'Approved' | 'Rejected'
-  ) {
-    setApprovals((previous) =>
-      previous.map((item) =>
-        item.id === id ? { ...item, status } : item
-      )
-    )
   }
 
   function getCallCount(status: CallStatus) {
@@ -550,7 +526,7 @@ function App() {
                 [
                   'Pending approvals',
                   String(
-                    approvals.filter((a) => a.status === 'Pending').length
+                    actions.filter((action) => action.status.toLowerCase() === 'pending').length
                   ),
                 ],
                 ['Live calls', String(calls.length)],
@@ -636,6 +612,12 @@ function App() {
               <div className="mt-5 flex flex-wrap gap-3">
                 <button
                   className={buttonClass}
+                  onClick={() => setActivePage('Event Intelligence')}
+                >
+                  Open Event Intelligence
+                </button>
+                <button
+                  className={buttonClass}
                   onClick={() => setActivePage('Live calls')}
                 >
                   View live calls
@@ -658,6 +640,8 @@ function App() {
             </section>
           </div>
         )}
+
+        {activePage === 'Event Intelligence' && <EventOperations />}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
@@ -1027,50 +1011,51 @@ function App() {
         {/* APPROVALS */}
         {activePage === 'Approvals' && (
           <section className={cardClass}>
-            <h3 className="text-lg font-semibold">
-              Organizer approvals
-            </h3>
-            <p className="mt-1 text-sm text-slate-400">
-              Review and respond to participant requests.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-semibold">Organizer approvals</h3>
+                <p className="mt-1 text-sm text-slate-400">
+                  Decisions are saved to the backend Action Queue and remain after refresh.
+                </p>
+              </div>
+              <button type="button" className={buttonClass} onClick={loadActions} disabled={actionsLoading}>
+                {actionsLoading ? 'Refreshing…' : 'Refresh approvals'}
+              </button>
+            </div>
 
-            <div className="mt-5 space-y-4">
-              {approvals.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-800 p-4"
-                >
-                  <div>
-                    <p className="font-semibold">{item.team}</p>
-                    <p className="mt-1 text-sm text-slate-400">
-                      {item.request} · {item.room}
-                    </p>
-                    <p className="mt-2 text-sm text-cyan-300">
-                      Status: {item.status}
-                    </p>
+            {actionsError && <p role="alert" className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{actionsError}</p>}
+            {actionUpdateError && <p role="alert" className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{actionUpdateError}</p>}
+            {!actionsLoading && actions.length === 0 && (
+              <p className="mt-4 rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
+                No approval requests yet. Use Event Intelligence to create a team-lead follow-up.
+              </p>
+            )}
+
+            <div className="mt-5 space-y-3">
+              {actions.map((item) => (
+                <article key={item.id} className="rounded-lg border border-slate-800 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-cyan-300">{item.id}</p>
+                      <p className="mt-1 text-sm capitalize text-slate-300">{item.type.replaceAll('_', ' ')}</p>
+                    </div>
+                    <span className="rounded-full bg-slate-800 px-3 py-1 text-xs text-cyan-300">{item.status}</span>
                   </div>
-
-                  {item.status === 'Pending' && (
-                    <div className="flex gap-2">
-                      <button
-                        className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium hover:bg-emerald-500"
-                        onClick={() =>
-                          updateApproval(item.id, 'Approved')
-                        }
-                      >
-                        Approve
+                  <p className="mt-3 text-sm text-slate-200">{item.description}</p>
+                  <p className="mt-2 text-xs text-slate-500">
+                    {item.team_name || item.team || 'Event operations'} · {item.created_at ? new Date(item.created_at).toLocaleString() : 'Time unavailable'}
+                  </p>
+                  {item.status.toLowerCase() === 'pending' && (
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button type="button" className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium hover:bg-emerald-500 disabled:opacity-50" disabled={actionUpdatingId === item.id} onClick={() => void handleActionStatusUpdate(item.id, 'Approved')}>
+                        {actionUpdatingId === item.id ? 'Saving…' : 'Approve'}
                       </button>
-                      <button
-                        className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium hover:bg-red-500"
-                        onClick={() =>
-                          updateApproval(item.id, 'Rejected')
-                        }
-                      >
-                        Reject
+                      <button type="button" className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium hover:bg-red-500 disabled:opacity-50" disabled={actionUpdatingId === item.id} onClick={() => void handleActionStatusUpdate(item.id, 'Rejected')}>
+                        {actionUpdatingId === item.id ? 'Saving…' : 'Reject'}
                       </button>
                     </div>
                   )}
-                </div>
+                </article>
               ))}
             </div>
           </section>
