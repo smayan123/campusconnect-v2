@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 _NUMBER_WORDS = {
     "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
     "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
-    "fifteen": "15", "twenty": "20", "thirty": "30", "forty": "40",
+    "fifteen": "15", "twenty five": "25", "twenty": "20", "thirty": "30", "forty": "40",
     "forty five": "45", "sixty": "60",
 }
 
