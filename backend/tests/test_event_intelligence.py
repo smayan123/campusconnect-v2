@@ -174,3 +174,14 @@ def test_get_action_reads_database_without_reloading_shared_cache(isolated_datab
 
     assert main.get_action(action["id"])["id"] == action["id"]
     assert main.ACTIONS == []
+
+
+def test_new_dispatch_does_not_reopen_an_arrived_incident(isolated_database):
+    incident, first = _create_team12_incident()
+    event.record_dispatch_response(
+        first["id"], event.DispatchResponse(message="I am here", arrived=True)
+    )
+
+    event.dispatch_incident(incident["id"])
+    saved_incident = event.get_row("event_incidents", incident["id"])
+    assert saved_incident["status"] == "arrived"
