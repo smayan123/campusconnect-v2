@@ -17,7 +17,9 @@ jobs:
       run:
         working-directory: backend
     env:
-      PYTHONPATH: .
+      # Keep both the repository root (for backend.app imports) and backend
+      # (for app imports) available while pytest collects the suite.
+      PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
