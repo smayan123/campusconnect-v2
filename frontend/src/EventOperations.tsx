@@ -113,6 +113,7 @@ function EventOperations() {
   const [newRoom, setNewRoom] = useState('C-301')
   const [allTeams, setAllTeams] = useState(true)
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([])
+  const [organizerToken, setOrganizerToken] = useState('')
 
   const selectedTeam = useMemo(
     () => teams.find((team) => team.id === teamId),
@@ -314,6 +315,7 @@ function EventOperations() {
         `/api/event/room-changes/${encodeURIComponent(change.id)}/ack/${encodeURIComponent(dispatch.id)}`,
         {
           method: 'POST',
+          headers: { 'X-Organizer-Token': organizerToken },
           body: JSON.stringify({ acknowledged_by: 'Organizer demo acknowledgement' }),
         },
       )
@@ -479,6 +481,20 @@ function EventOperations() {
             Each affected team gets an individual queued notification. A change completes only when every selected team acknowledges it.
           </p>
         </div>
+        <label className="mb-4 block max-w-xl text-sm text-slate-300">
+          Organizer acknowledgement token
+          <input
+            type="password"
+            autoComplete="off"
+            value={organizerToken}
+            onChange={(event) => setOrganizerToken(event.target.value)}
+            placeholder="Enter the backend CAMPUSCONNECT_ORGANIZER_TOKEN"
+            className={fieldClass}
+          />
+          <span className="mt-1 block text-xs text-slate-500">
+            Required to apply room acknowledgements. The token stays in this page's memory and is not saved to the repository.
+          </span>
+        </label>
         <form onSubmit={createRoomChange} className="grid gap-3 md:grid-cols-2">
           <label className="text-sm text-slate-300">
             Current room
