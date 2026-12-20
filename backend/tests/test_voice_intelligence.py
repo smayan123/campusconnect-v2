@@ -72,3 +72,16 @@ def test_text_response_generates_an_eta_action(isolated_database):
     eta_actions = [action for action in actions if action["type"] == "late_arrival_update"]
     assert len(eta_actions) == 1
     assert eta_actions[0]["eta_minutes"] == 20
+
+
+
+def test_spoken_twenty_five_and_extremely_large_eta_are_safe():
+    assert parse_eta_minutes("twenty five minutes") == 25
+    assert parse_eta_minutes(f"{'9' * 80} minutes") is None
+
+
+def test_no_problem_reassurance_is_not_misclassified_as_help():
+    result = process_participant_response("No problem, I'll be there in 10 minutes")
+    assert result["intent"] == "late_arrival"
+    assert result["needs_help"] is False
+    assert result["eta_minutes"] == 10
