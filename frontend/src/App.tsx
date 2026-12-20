@@ -43,6 +43,8 @@ type ActionExecution = {
 }
 
 type DashboardAction = ActionRecord & {
+  team?: string
+  team_name?: string
   execution?: ActionExecution | null
 }
 
