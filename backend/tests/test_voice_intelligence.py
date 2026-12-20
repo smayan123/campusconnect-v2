@@ -1,0 +1,62 @@
+from app.ai.agent import parse_eta_minutes, process_participant_response
+from app.ai.voice_handler import process_eta_response, process_voice_response
+
+
+def test_voice_eta_compound_duration_and_round_half_up():
+    assert parse_eta_minutes("1 hour 30 minutes") == 90
+    assert parse_eta_minutes("2.5 minutes") == 3
+    assert process_eta_response("1 hour 30 minutes")["analysis"]["eta_minutes"] == 90
+
+
+def test_voice_eta_prompt_accepts_bare_number_but_not_clock_time():
+    assert process_eta_response("15")["analysis"]["eta_minutes"] == 15
+    assert process_eta_response("in 3pm")["analysis"]["eta_minutes"] is None
+    assert process_eta_response("Room 204")["analysis"]["eta_minutes"] is None
+
+
+def test_curly_apostrophe_is_normalized_for_absence_intent():
+    result = process_participant_response("I can’t attend today")
+    assert result["intent"] == "not_attending"
+    assert result["available"] is False
+
+
+def test_help_eta_and_team_notification_are_all_preserved():
+    message = "I need help finding Room 301, I'll be there in 15 minutes, and tell my team"
+    result = process_participant_response(message)
+
+    assert result["intent"] == "help_request"
+    assert result["needs_help"] is True
+    assert result["room_number"] == "301"
+    assert result["eta_minutes"] == 15
+    assert result["notify_team"] is True
+
+    voice = process_voice_response(message)
+    assert "need help finding Room 301" in str(voice["twiml"])
+    assert "arrive in 15 minutes" in str(voice["twiml"])
+
+
+def test_past_arrival_is_not_classified_as_future_eta():
+    result = process_participant_response("I arrived 10 minutes ago")
+    assert result["intent"] == "arrived"
+    assert result["eta_minutes"] is None
+
+
+def test_non_arrival_later_and_almost_there_are_not_false_help_or_late():
+    later = process_participant_response("I'll talk to you later")
+    assert later["intent"] == "unknown"
+    assert later["needs_help"] is False
+
+    almost = process_participant_response("I'm almost there")
+    assert almost["intent"] == "late_arrival"
+    assert almost["needs_help"] is False
+
+
+def test_text_response_generates_an_eta_action(isolated_database):
+    from app import main
+
+    result = process_participant_response("I'm on my way in 20 minutes")
+    actions = main.generate_actions(result)
+
+    eta_actions = [action for action in actions if action["type"] == "late_arrival_update"]
+    assert len(eta_actions) == 1
+    assert eta_actions[0]["eta_minutes"] == 20
