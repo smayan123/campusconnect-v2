@@ -85,3 +85,22 @@ def test_no_problem_reassurance_is_not_misclassified_as_help():
     assert result["intent"] == "late_arrival"
     assert result["needs_help"] is False
     assert result["eta_minutes"] == 10
+
+
+
+def test_negated_issue_reassurance_does_not_trigger_help():
+    for message in (
+        "Not an issue, I'll be there in 10 minutes",
+        "No issues, I'm on my way in 12 minutes",
+        "Without any problems, I'll arrive in 15 minutes",
+    ):
+        result = process_participant_response(message)
+        assert result["needs_help"] is False
+        assert result["intent"] == "late_arrival"
+
+
+def test_common_spoken_eta_numbers_include_twelve_fifty_and_half_hour():
+    assert parse_eta_minutes("twelve minutes") == 12
+    assert parse_eta_minutes("fifty minutes") == 50
+    assert parse_eta_minutes("half an hour") == 30
+    assert parse_eta_minutes("half hour") == 30
