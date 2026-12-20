@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import EventOperations from './EventOperations'
 import {
@@ -59,6 +59,7 @@ type Incident = {
     | 'Calling'
     | 'Awaiting approval'
     | 'Resolved'
+    | 'Unknown'
   action: string
   timeline: string[]
 }
@@ -147,7 +148,10 @@ function App() {
   const [roomChanges, setRoomChanges] = useState<(RoomChange & { id: string })[]>([])
   const [roomChangesLoading, setRoomChangesLoading] = useState(false)
   const [roomChangesError, setRoomChangesError] = useState('')
-  const [roomChangeUpdatingId, setRoomChangeUpdatingId] = useState<string | null>(null)
+  const roomChangeInFlightRef = useRef<Set<string>>(new Set())
+  const [roomChangeUpdatingIds, setRoomChangeUpdatingIds] = useState<Set<string>>(
+    () => new Set(),
+  )
 
   async function loadCalls() {
     setCallsLoading(true)
@@ -223,7 +227,9 @@ function App() {
               ? 'Calling'
               : item.status === 'needs_help' || item.status === 'needs_clarification'
                 ? 'Awaiting approval'
-                : 'Decided',
+                : item.status === 'eta_received'
+                  ? 'Decided'
+                  : 'Unknown',
         action: item.description,
         timeline: (item.timeline || []).map((entry) =>
           `${entry.event.replaceAll('_', ' ')}${entry.status ? ` · ${entry.status}` : ''}${entry.at ? ` · ${new Date(entry.at).toLocaleString()}` : ''}`
@@ -263,8 +269,11 @@ function App() {
   }
 
   async function advanceRoomChange(id: string, status: RoomChange['status']) {
-    if (roomChangeUpdatingId === id) return
-    setRoomChangeUpdatingId(id)
+    // A ref closes the same-render double-click window. A Set in state tracks
+    // each card independently so overlapping saves cannot unlock one another.
+    if (roomChangeInFlightRef.current.has(id)) return
+    roomChangeInFlightRef.current.add(id)
+    setRoomChangeUpdatingIds((previous) => new Set(previous).add(id))
     setRoomChangesError('')
 
     try {
@@ -288,7 +297,12 @@ function App() {
         error instanceof Error ? error.message : 'Could not update room change'
       )
     } finally {
-      setRoomChangeUpdatingId(null)
+      roomChangeInFlightRef.current.delete(id)
+      setRoomChangeUpdatingIds((previous) => {
+        const next = new Set(previous)
+        next.delete(id)
+        return next
+      })
     }
   }
 
@@ -1187,7 +1201,7 @@ function App() {
                     {!isCompleted ? (
                       <button
                         className={`${buttonClass} mt-5`}
-                        disabled={roomChangeUpdatingId === item.id}
+                        disabled={roomChangeUpdatingIds.has(item.id)}
                         onClick={() => {
                           const nextStage = roomStages[currentStage + 1]
                           if (nextStage) {
@@ -1195,11 +1209,11 @@ function App() {
                           }
                         }}
                       >
-                        {roomChangeUpdatingId === item.id ? 'Updating…' : item.status === 'Pending approval' ?
+                        {roomChangeUpdatingIds.has(item.id) ? 'Updating…' : item.status === 'Pending approval' ?
                           'Approve room change' : null}
-                        {roomChangeUpdatingId !== item.id && item.status === 'Approved' &&
+                        {!roomChangeUpdatingIds.has(item.id) && item.status === 'Approved' &&
                           'Mark notification sent'}
-                        {roomChangeUpdatingId !== item.id && item.status === 'Notification sent' &&
+                        {!roomChangeUpdatingIds.has(item.id) && item.status === 'Notification sent' &&
                           'Mark as completed'}
                       </button>
                     ) : (
