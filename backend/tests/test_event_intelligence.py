@@ -1,26 +1,176 @@
-from app.event_intelligence import parse_eta_minutes
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi import HTTPException
+
+from app import event_intelligence as event
+from app import main
+
+
+@pytest.fixture
+def isolated_database(tmp_path, monkeypatch):
+    database_path = tmp_path / "campusconnect-test.db"
+    monkeypatch.setattr(event, "DB_PATH", database_path)
+    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+    event.init_db()
+    main.initialize_database()
+    main.ACTIONS[:] = []
+    return database_path
+
+
+def _create_team12_incident():
+    event.seed_demo()
+    incident = event.create_incident(event.IncidentCreate(
+        team_id="TEAM-12",
+        participant_id="P12-B",
+        description="Participant missing at check-in",
+        priority=1,
+    ))
+    dispatch = event.dispatch_incident(incident["id"])["dispatch"]
+    return incident, dispatch
 
 
 def test_eta_hours_and_minutes():
-    assert parse_eta_minutes("1 hour 30 minutes") == 90
+    assert event.parse_eta_minutes("1 hour 30 minutes") == 90
 
 
-def test_eta_decimal_hours():
-    assert parse_eta_minutes("1.5 hours") == 90
+def test_eta_decimal_hours_and_minutes_round_half_up():
+    assert event.parse_eta_minutes("1.5 hours") == 90
+    assert event.parse_eta_minutes("2.5 minutes") == 3
 
 
 def test_eta_spoken_number():
-    assert parse_eta_minutes("twenty minutes") == 20
+    assert event.parse_eta_minutes("twenty minutes") == 20
 
 
-def test_eta_does_not_treat_room_number_as_minutes():
-    assert parse_eta_minutes("Room 204") is None
+def test_eta_rejects_seconds_but_not_words_containing_sec():
+    assert event.parse_eta_minutes("30 seconds") is None
+    assert event.parse_eta_minutes("10 min, at the sector gate") == 10
 
 
-def test_eta_rejects_seconds():
-    assert parse_eta_minutes("30 seconds") is None
+def test_eta_does_not_treat_room_number_or_time_of_day_as_minutes():
+    assert event.parse_eta_minutes("Room 204") is None
+    assert event.parse_eta_minutes("204") is None
+    assert event.parse_eta_minutes("in 3pm") is None
+    assert event.parse_eta_minutes("in 25") == 25
 
 
-def test_eta_requires_unit_or_context():
-    assert parse_eta_minutes("204") is None
-    assert parse_eta_minutes("in 25") == 25
+def test_empty_room_change_target_is_not_all_teams(isolated_database):
+    event.seed_demo()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="A-204",
+        new_room="C-301",
+        affected_team_ids=[],
+    ))
+    assert change["total_teams"] == 0
+    assert change["dispatches"] == []
+    assert change["status"] == "completed"
+
+
+def test_omitted_room_change_targets_include_all_and_sort_by_presentation(isolated_database):
+    event.seed_demo()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="A-204",
+        new_room="C-301",
+    ))
+    assert [item["team_id"] for item in change["dispatches"]] == [
+        "TEAM-08", "TEAM-12", "TEAM-04"
+    ]
+    assert change["status"] == "in_progress"
+
+
+def test_zero_recipient_room_change_completes(isolated_database):
+    event.seed_demo()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="Z-999",
+        new_room="C-301",
+    ))
+    assert change["status"] == "completed"
+    assert change["total_teams"] == 0
+
+
+def test_concurrent_dispatch_responses_do_not_lose_updates(isolated_database):
+    _, dispatch = _create_team12_incident()
+
+    def respond(index):
+        return event.record_dispatch_response(
+            dispatch["id"],
+            event.DispatchResponse(
+                message=f"Running late, response {index}",
+                eta="5 minutes",
+            ),
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(respond, range(24)))
+
+    saved = event.get_row("event_dispatches", dispatch["id"])
+    assert saved["attempts"] == 24
+    assert len(saved["timeline"]) == 25
+
+
+def test_arrived_dispatch_cannot_be_overwritten_by_another_dispatch(isolated_database):
+    incident, first = _create_team12_incident()
+    second = event.dispatch_incident(incident["id"])["dispatch"]
+
+    event.record_dispatch_response(
+        first["id"], event.DispatchResponse(message="Here", arrived=True)
+    )
+    result = event.record_dispatch_response(
+        second["id"], event.DispatchResponse(message="Not sure when", eta=None)
+    )
+
+    assert result["incident"]["status"] == "arrived"
+
+
+def test_followup_is_idempotent_and_uses_its_own_actions_table(isolated_database):
+    _, dispatch = _create_team12_incident()
+    first = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    second = event.create_lead_followup(dispatch["id"])["organizer_action"]
+
+    assert first["id"] == second["id"]
+    saved = event.get_row("actions", first["id"])
+    assert saved["status"] == "Pending"
+
+
+def test_followup_can_be_approved_without_a_prior_actions_get(isolated_database):
+    _, dispatch = _create_team12_incident()
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+
+    updated = main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Approved")
+    )
+    assert updated["action"]["status"] == "Approved"
+
+
+def test_action_execution_is_claimed_once_under_concurrency(isolated_database):
+    _, dispatch = _create_team12_incident()
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Approved")
+    )
+
+    def execute():
+        try:
+            main.execute_action(action["id"])
+            return "success"
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: execute(), range(2)))
+
+    assert outcomes.count("success") == 1
+    assert outcomes.count(409) == 1
+    persisted = event.get_row("actions", action["id"])
+    assert persisted["status"] == "Completed"
+    assert len(persisted["execution_history"]) == 1
+
+
+def test_get_action_reads_database_without_reloading_shared_cache(isolated_database):
+    _, dispatch = _create_team12_incident()
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    main.ACTIONS[:] = []
+
+    assert main.get_action(action["id"])["id"] == action["id"]
+    assert main.ACTIONS == []
