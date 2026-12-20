@@ -41,15 +41,17 @@ def parse_eta_minutes(message: str | None, *, allow_bare: bool = False) -> int |
     hour_match = re.search(r"\b(\d+(?:\.\d+)?)\s*(hours?|hrs?)\b", text)
     minute_match = re.search(r"\b(\d+(?:\.\d+)?)\s*(minutes?|mins?)\b", text)
     if hour_match or minute_match:
-        total = Decimal("0")
         try:
+            total = Decimal("0")
             if hour_match:
                 total += Decimal(hour_match.group(1)) * Decimal(60)
             if minute_match:
                 total += Decimal(minute_match.group(1))
-        except InvalidOperation:
+            if not total.is_finite() or total <= 0 or total > Decimal(24 * 60):
+                return None
+            rounded = int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        except (InvalidOperation, ValueError, OverflowError):
             return None
-        rounded = int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         return rounded if 0 < rounded <= 24 * 60 else None
 
     if allow_bare:
@@ -107,7 +109,14 @@ def process_participant_response(message: str) -> dict:
         "where is", "guide me", "need help", "help me", "lost",
         "stuck", "problem", "issue",
     ]
-    result["needs_help"] = contains_phrase(text, help_phrases)
+    # Negated reassurance ("no problem", "not an issue") is not a help
+    # request. Strip those phrases before matching positive help signals.
+    help_detection_text = re.sub(
+        r"\b(?:no|not\s+a|not\s+any|without(?:\s+any)?)\s+(?:problem|issue)\b",
+        " ",
+        text,
+    )
+    result["needs_help"] = contains_phrase(help_detection_text, help_phrases)
     if result["needs_help"]:
         result["intent"] = "help_request"
 
