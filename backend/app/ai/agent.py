@@ -3,10 +3,13 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
 _NUMBER_WORDS = {
+    # Longer phrases must be replaced before their component words.
+    "half an hour": "0.5 hours", "half hour": "0.5 hours",
+    "twenty five": "25", "forty five": "45",
     "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
     "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
-    "fifteen": "15", "twenty five": "25", "twenty": "20", "thirty": "30", "forty": "40",
-    "forty five": "45", "sixty": "60",
+    "twelve": "12", "fifteen": "15", "twenty": "20", "thirty": "30",
+    "forty": "40", "fifty": "50", "sixty": "60", "half": "0.5",
 }
 
 
@@ -112,7 +115,7 @@ def process_participant_response(message: str) -> dict:
     # Negated reassurance ("no problem", "not an issue") is not a help
     # request. Strip those phrases before matching positive help signals.
     help_detection_text = re.sub(
-        r"\b(?:no|not\s+a|not\s+any|without(?:\s+any)?)\s+(?:problem|issue)\b",
+        r"\b(?:no|not\s+(?:a|an)|not\s+any|without(?:\s+any)?)\s+(?:problems?|issues?)\b",
         " ",
         text,
     )
