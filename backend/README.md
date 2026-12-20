@@ -1,13 +1,32 @@
-# Backend
+# CampusConnect backend
 
-Owned by Member 1 — Backend & Event Intelligence.
+## Run locally
 
-Planned modules:
-- FastAPI application and API routes
-- PostgreSQL models, migrations, and repositories
-- Event watcher and incident detection
-- Decision/policy engine
-- Persisted dispatch state machine
-- Worker and WebSocket event publishing
+From the repository root:
 
-Use the root `.env.example` as a reference. Copy it to a local `.env` and fill in local values. Never commit `.env`.
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\\Scripts\\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000/docs` for API documentation. Set frontend `VITE_API_BASE_URL=http://127.0.0.1:8000`.
+
+## Event intelligence demo
+
+1. POST `/api/event/seed-demo` to create synthetic teams and participants.
+2. GET `/api/event/teams`; Team 12's absent participant is `P12-B`.
+3. POST `/api/event/incidents` with `{"team_id":"TEAM-12","participant_id":"P12-B","kind":"missing_participant","description":"Participant missing at check-in","priority":1}`.
+4. POST `/api/event/incidents/{incident_id}/dispatch`.
+5. POST `/api/event/dispatches/{dispatch_id}/response` with `{"message":"Running late","eta":"1 hour 30 minutes"}`.
+6. POST `/api/event/dispatches/{dispatch_id}/follow-up`. This creates a persisted Pending Action Queue item requiring organizer approval.
+7. POST `/api/event/room-changes` with `{"old_room":"A-204","new_room":"C-301"}`; acknowledge returned team dispatches with `/api/event/room-changes/{change_id}/ack/{dispatch_id}`.
+
+## Safety
+
+Mock calls remain enabled by default. Direct outbound calls are rejected when real-call mode is enabled; real contact must go through organizer approval. Event dispatch and room-change fan-out create persisted queue records and do not independently send real calls or SMS. Keep Twilio credentials in environment variables, never source control. Before real deployment add Twilio signature validation, consent/opt-out handling, quiet hours, delivery callbacks and retry caps.
+
+SQLite defaults to `backend/app/campusconnect.db`; set `CAMPUSCONNECT_DB_PATH` to override the event-intelligence database path. The core API and event-intelligence router currently use the same default database location.
