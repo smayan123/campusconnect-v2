@@ -185,14 +185,51 @@ function App() {
     setIncidentsError('')
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/incidents`)
-      const data = await response.json()
+      const [legacyResponse, eventResponse] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/incidents`),
+        fetch(`${API_BASE_URL}/api/event/incidents`),
+      ])
+      const [legacyData, eventData] = await Promise.all([
+        legacyResponse.json(),
+        eventResponse.json(),
+      ])
 
-      if (!response.ok) {
-        throw new Error(data.detail || 'Could not load incidents')
+      if (!legacyResponse.ok) {
+        throw new Error(legacyData.detail || 'Could not load legacy incidents')
+      }
+      if (!eventResponse.ok) {
+        throw new Error(eventData.detail || 'Could not load event incidents')
       }
 
-      setIncidents(data)
+      const eventIncidents: Incident[] = eventData.map((item: {
+        id: string
+        kind: string
+        team_name: string
+        priority: number
+        status: string
+        description: string
+        timeline?: Array<{ event: string; at?: string; status?: string }>
+      }) => ({
+        id: item.id,
+        type: item.kind.replaceAll('_', ' '),
+        team: item.team_name,
+        priority: item.priority <= 2 ? 'High' : item.priority === 3 ? 'Medium' : 'Low',
+        status: item.status === 'arrived' || item.status === 'resolved'
+          ? 'Resolved'
+          : item.status === 'open'
+            ? 'Detected'
+            : item.status === 'contact_pending'
+              ? 'Calling'
+              : item.status === 'needs_help' || item.status === 'needs_clarification'
+                ? 'Awaiting approval'
+                : 'Decided',
+        action: item.description,
+        timeline: (item.timeline || []).map((entry) =>
+          `${entry.event.replaceAll('_', ' ')}${entry.status ? ` · ${entry.status}` : ''}${entry.at ? ` · ${new Date(entry.at).toLocaleString()}` : ''}`
+        ),
+      }))
+
+      setIncidents([...eventIncidents, ...legacyData])
     } catch (error) {
       setIncidentsError(
         error instanceof Error ? error.message : 'Could not load incidents'
