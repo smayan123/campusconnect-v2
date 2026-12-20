@@ -1,4 +1,18 @@
+import pytest
+
+from app import event_intelligence, main
 from app.ai.agent import parse_eta_minutes, process_participant_response
+
+
+@pytest.fixture
+def isolated_database(tmp_path, monkeypatch):
+    database_path = tmp_path / "voice-test.db"
+    monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
+    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+    event_intelligence.init_db()
+    main.initialize_database()
+    main.ACTIONS[:] = []
+    return database_path
 from app.ai.voice_handler import process_eta_response, process_voice_response
 
 
@@ -52,8 +66,6 @@ def test_non_arrival_later_and_almost_there_are_not_false_help_or_late():
 
 
 def test_text_response_generates_an_eta_action(isolated_database):
-    from app import main
-
     result = process_participant_response("I'm on my way in 20 minutes")
     actions = main.generate_actions(result)
 
