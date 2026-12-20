@@ -46,7 +46,7 @@ def process_eta_response(speech_result: str) -> dict:
             "original_message": speech_result,
         }
         message = (
-            f"Thank you. We have recorded your estimated arrival time as "
+            "Thank you. We have recorded your estimated arrival time as "
             f"{eta} minutes. We will update the event organizer. Goodbye."
         )
     else:
