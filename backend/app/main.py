@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
 import sqlite3
+import uuid
 from pathlib import Path
 from typing import Literal
 
@@ -16,7 +17,8 @@ from app.ai.voice_handler import (
     process_voice_response,
     process_eta_response,
 )
-from app.twilio_service import start_outbound_call
+from app.twilio_service import MOCK_CALLS, start_outbound_call
+from app.event_intelligence import router as event_intelligence_router
 
 
 print("CAMPUSCONNECT MAIN.PY LOADED")
@@ -27,6 +29,8 @@ app = FastAPI(
     description="Backend API for CampusConnect event operations",
     version="1.2.0",
 )
+
+app.include_router(event_intelligence_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -409,8 +413,8 @@ initialize_database()
 
 
 ALLOWED_TRANSITIONS = {
-    "Pending": ["Approved", "Rejected", "Executing"],
-    "Approved": ["Executing", "Rejected"],
+    "Pending": ["Approved", "Rejected"],
+    "Approved": ["Rejected"],
     "Executing": ["Completed", "Failed"],
     "Failed": ["Pending"],
     "Completed": [],
@@ -461,7 +465,7 @@ def create_action(
     now = utc_now()
 
     action = {
-        "id": next_action_id(),
+        "id": f"ACTION-{uuid.uuid4().hex[:12].upper()}",
         "type": action_type,
         "description": description,
         "original_message": original_message,
@@ -716,13 +720,17 @@ def execute_action(action_id: str):
             ),
         )
 
-    if action.get("execution") is not None:
+    if action.get("execution") is not None and action.get("execution", {}).get("success"):
         raise HTTPException(
             status_code=409,
-            detail="This action already has an execution record.",
+            detail="This action already completed successfully.",
         )
 
     action_type = action["type"]
+    action["status"] = "Executing"
+    action["updated_at"] = utc_now()
+    action.setdefault("status_history", []).append({"status": "Executing", "timestamp": action["updated_at"]})
+    save_action(action)
 
     if action_type == "help_incident":
         outcome = (
@@ -764,8 +772,10 @@ def execute_action(action_id: str):
     }
 
     action["execution"] = execution_record
-    action["execution_history"].append(execution_record)
-    action["updated_at"] = now
+    action.setdefault("execution_history", []).append(execution_record)
+    action["status"] = "Completed" if execution_record["success"] else "Failed"
+    action["updated_at"] = utc_now()
+    action.setdefault("status_history", []).append({"status": action["status"], "timestamp": action["updated_at"]})
     save_action(action)
 
     return {
@@ -778,6 +788,8 @@ def execute_action(action_id: str):
 
 @app.post("/api/calls/outbound")
 def create_outbound_call(data: OutboundCallRequest):
+    if not MOCK_CALLS:
+        raise HTTPException(status_code=409, detail="Direct real calls are disabled. Create and approve an Action Queue item first.")
     result = start_outbound_call(
         to_number=data.to_number,
         participant_name=data.participant_name,
