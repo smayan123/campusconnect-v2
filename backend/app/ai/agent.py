@@ -137,7 +137,7 @@ def process_participant_response(message: str) -> dict:
         # eta_minutes are independent signals used to create both actions.
         if not result["needs_help"]:
             result["intent"] = "late_arrival"
-    elif contains_phrase(text, ["late", "delay", "delayed"]) and not past_arrival:
+    elif contains_phrase(text, ["late", "delay", "delayed", "on my way", "almost there", "running late"]) and not past_arrival:
         if not result["needs_help"]:
             result["intent"] = "late_arrival"
         result["available"] = True
