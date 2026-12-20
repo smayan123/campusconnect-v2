@@ -497,7 +497,7 @@ def create_action(
     return action
 
 
-def generate_actions(result: dict) -> list:
+def generate_actions(result: dict, *, include_eta_action: bool = True) -> list:
     generated_actions = []
 
     message = result.get("original_message", "")
@@ -554,6 +554,29 @@ def generate_actions(result: dict) -> list:
             ),
             original_message=message,
         )
+        generated_actions.append(action)
+
+    # The text-based participant response tester also creates a persistent
+    # dispatch update when a concrete future ETA is available. The Twilio
+    # callback opts out here because it uses the call-SID idempotent updater.
+    eta_minutes = result.get("eta_minutes")
+    if include_eta_action and eta_minutes is not None:
+        participant = result.get("participant_name", "Participant")
+        team = result.get("team", "their team")
+        action = create_action(
+            action_type="late_arrival_update",
+            description=(
+                f"{participant} from {team} expects to arrive in "
+                f"{eta_minutes} minutes. Organizer dispatch update required."
+            ),
+            original_message=message,
+        )
+        action.update({
+            "participant_name": participant,
+            "team": team,
+            "eta_minutes": eta_minutes,
+        })
+        save_action(action)
         generated_actions.append(action)
 
     return generated_actions
@@ -965,8 +988,8 @@ def voice_respond(
     save_voice_session(CallSid, session)
 
     update_call_from_voice(CallSid, analysis)
-    generated_actions = generate_actions(analysis)
-    if analysis.get("intent") == "late_arrival" and analysis.get("eta_minutes") is not None:
+    generated_actions = generate_actions(analysis, include_eta_action=False)
+    if analysis.get("eta_minutes") is not None and analysis.get("available") is True:
         dispatch_action = create_late_arrival_dispatch(analysis)
         if dispatch_action:
             generated_actions.append(dispatch_action)
