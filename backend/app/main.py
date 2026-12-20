@@ -331,53 +331,54 @@ def update_call_from_voice(call_sid: str, analysis: dict):
 
 
 def create_late_arrival_dispatch(analysis: dict):
-    """Create one persistent organizer dispatch action per Twilio call."""
+    """Create or update one persistent organizer action per Twilio call."""
     call_sid = analysis.get("call_sid")
     eta = analysis.get("eta_minutes")
     if eta is None:
         return None
 
-    for action in ACTIONS:
-        if (
-            action.get("type") == "late_arrival_update"
-            and action.get("call_sid") == call_sid
-        ):
-            action.update({
-                "eta_minutes": eta,
-                "description": (
-                    f"{analysis.get('participant_name', 'Participant')} from "
-                    f"{analysis.get('team', 'their team')} expects to arrive "
-                    f"in {eta} minutes. Organizer dispatch update required."
-                ),
-                "updated_at": utc_now(),
-            })
-            save_action(action)
-            return action
+    with ACTIONS_LOCK:
+        for action in ACTIONS:
+            if (
+                action.get("type") == "late_arrival_update"
+                and action.get("call_sid") == call_sid
+            ):
+                action.update({
+                    "eta_minutes": eta,
+                    "description": (
+                        f"{analysis.get('participant_name', 'Participant')} from "
+                        f"{analysis.get('team', 'their team')} expects to arrive "
+                        f"in {eta} minutes. Organizer dispatch update required."
+                    ),
+                    "updated_at": utc_now(),
+                })
+                save_action(action)
+                return action
 
-    now = utc_now()
-    action = create_action(
-        action_type="late_arrival_update",
-        description=(
-            f"{analysis.get('participant_name', 'Participant')} from "
-            f"{analysis.get('team', 'their team')} expects to arrive "
-            f"in {eta} minutes. Organizer dispatch update required."
-        ),
-        original_message=(
-            analysis.get("original_message")
-            or analysis.get("previous_message")
-            or analysis.get("eta_message", "")
-        ),
-    )
-    action.update({
-        "call_sid": call_sid,
-        "participant_name": analysis.get("participant_name", "Participant"),
-        "team": analysis.get("team", "Not assigned"),
-        "eta_minutes": eta,
-        "created_at": now,
-        "updated_at": now,
-    })
-    save_action(action)
-    return action
+        now = utc_now()
+        action = create_action(
+            action_type="late_arrival_update",
+            description=(
+                f"{analysis.get('participant_name', 'Participant')} from "
+                f"{analysis.get('team', 'their team')} expects to arrive "
+                f"in {eta} minutes. Organizer dispatch update required."
+            ),
+            original_message=(
+                analysis.get("original_message")
+                or analysis.get("previous_message")
+                or analysis.get("eta_message", "")
+            ),
+        )
+        action.update({
+            "call_sid": call_sid,
+            "participant_name": analysis.get("participant_name", "Participant"),
+            "team": analysis.get("team", "Not assigned"),
+            "eta_minutes": eta,
+            "created_at": now,
+            "updated_at": now,
+        })
+        save_action(action)
+        return action
 
 
 def next_action_id():
@@ -488,8 +489,12 @@ def create_action(
         "execution_history": [],
     }
 
-    ACTIONS.append(action)
-    save_action(action)
+    # Keep the in-memory cache mutation in the same critical section as
+    # persistence so GET /api/actions cannot replace the cache with a stale
+    # snapshot while an action is being created.
+    with ACTIONS_LOCK:
+        save_action(action)
+        ACTIONS.append(action)
 
     if action_type in {"help_incident", "organizer_review"}:
         create_incident_from_action(action)
