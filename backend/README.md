@@ -15,6 +15,20 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 Open `http://127.0.0.1:8000/docs` for API documentation. Set frontend `VITE_API_BASE_URL=http://127.0.0.1:8000`.
 
+For local secrets, copy the root template and load it explicitly when starting
+Uvicorn:
+
+```bash
+# From the backend directory
+cp ../.env.example ../.env
+# Add a long random value for CAMPUSCONNECT_ORGANIZER_TOKEN in ../.env
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file ../.env
+```
+
+The organizer token is required by the Event Intelligence room-acknowledgement
+screen. Enter the same value in its password field; do not add it to a
+`VITE_` variable or commit the private `.env` file.
+
 ## Event intelligence demo
 
 1. POST `/api/event/seed-demo` to create synthetic teams and participants.
