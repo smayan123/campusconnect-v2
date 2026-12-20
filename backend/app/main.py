@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
+import os
 import sqlite3
+import threading
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -90,16 +92,19 @@ CALLS = []
 
 VOICE_OUTCOMES = []
 ACTIONS = []
+ACTIONS_LOCK = threading.RLock()
 
 # SQLite database is stored beside this file:
 # backend/app/campusconnect.db
-DATABASE_PATH = Path(__file__).resolve().parent / "campusconnect.db"
+DATABASE_PATH = Path(os.getenv("CAMPUSCONNECT_DB_PATH", str(Path(__file__).resolve().parent / "campusconnect.db")))
 
 
 @contextmanager
 def get_db_connection():
-    connection = sqlite3.connect(DATABASE_PATH)
+    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DATABASE_PATH, timeout=30, isolation_level="DEFERRED")
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout=30000")
     try:
         yield connection
         connection.commit()
@@ -174,8 +179,8 @@ def initialize_database():
     CALLS.clear()
     CALLS.extend(json.loads(row["data"]) for row in call_rows)
 
-    ACTIONS.clear()
-    ACTIONS.extend(json.loads(row["data"]) for row in action_rows)
+    with ACTIONS_LOCK:
+        ACTIONS[:] = [json.loads(row["data"]) for row in action_rows]
 
     VOICE_OUTCOMES.clear()
     VOICE_OUTCOMES.extend(json.loads(row["data"]) for row in outcome_rows)
@@ -588,14 +593,43 @@ def get_voice_sessions():
     return [json.loads(row["data"]) for row in rows]
 
 
+def _find_action_in_db(connection: sqlite3.Connection, action_id: str) -> dict | None:
+    row = connection.execute(
+        "SELECT data FROM actions WHERE action_id=?", (action_id,)
+    ).fetchone()
+    return json.loads(row["data"]) if row else None
+
+
+def _store_action_in_db(connection: sqlite3.Connection, action: dict) -> None:
+    connection.execute(
+        "INSERT INTO actions(action_id,data) VALUES(?,?) "
+        "ON CONFLICT(action_id) DO UPDATE SET data=excluded.data",
+        (action["id"], json.dumps(action)),
+    )
+
+
+def _refresh_action_cache(action: dict) -> None:
+    with ACTIONS_LOCK:
+        for index, existing in enumerate(ACTIONS):
+            if existing.get("id") == action["id"]:
+                ACTIONS[index] = action
+                break
+        else:
+            ACTIONS.insert(0, action)
+
+
 @app.get("/api/actions")
 def get_actions():
-    with get_db_connection() as connection:
-        rows = connection.execute("SELECT data FROM actions ORDER BY rowid DESC").fetchall()
-    records = [json.loads(row["data"]) for row in rows]
-    ACTIONS.clear()
-    ACTIONS.extend(records)
-    return records
+    # Replace the cache in one assignment while holding the same lock used by
+    # mutating handlers; never expose an empty list during refresh.
+    with ACTIONS_LOCK:
+        with get_db_connection() as connection:
+            rows = connection.execute(
+                "SELECT data FROM actions ORDER BY rowid DESC"
+            ).fetchall()
+        records = [json.loads(row["data"]) for row in rows]
+        ACTIONS[:] = records
+        return records
 
 
 @app.get("/api/incidents")
@@ -651,15 +685,11 @@ def update_room_change_status(
 
 @app.get("/api/actions/{action_id}")
 def get_action(action_id: str):
-    get_actions()
-    action = next(
-        (item for item in ACTIONS if item["id"] == action_id),
-        None,
-    )
-
+    # Query SQLite directly; a lookup must not clear/replace the shared cache.
+    with get_db_connection() as connection:
+        action = _find_action_in_db(connection, action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
-
     return action
 
 
@@ -668,37 +698,36 @@ def update_action_status(
     action_id: str,
     data: ActionStatusUpdate,
 ):
-    action = next(
-        (item for item in ACTIONS if item["id"] == action_id),
-        None,
-    )
+    # BEGIN IMMEDIATE serializes the read/check/write across request threads
+    # and server workers. This also finds event follow-ups without a prior GET.
+    with ACTIONS_LOCK:
+        with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            action = _find_action_in_db(connection, action_id)
+            if action is None:
+                raise HTTPException(status_code=404, detail="Action not found")
 
-    if action is None:
-        raise HTTPException(status_code=404, detail="Action not found")
+            current_status = action["status"]
+            requested_status = data.status
+            allowed_statuses = ALLOWED_TRANSITIONS.get(current_status, [])
+            if requested_status not in allowed_statuses:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Cannot change action from {current_status} to "
+                        f"{requested_status}. Allowed transitions: {allowed_statuses}"
+                    ),
+                )
 
-    current_status = action["status"]
-    requested_status = data.status
-
-    allowed_statuses = ALLOWED_TRANSITIONS.get(current_status, [])
-
-    if requested_status not in allowed_statuses:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Cannot change action from {current_status} "
-                f"to {requested_status}. "
-                f"Allowed transitions: {allowed_statuses}"
-            ),
-        )
-
-    now = utc_now()
-    action["status"] = requested_status
-    action["updated_at"] = now
-    action["status_history"].append({
-        "status": requested_status,
-        "timestamp": now,
-    })
-    save_action(action)
+            updated_at = utc_now()
+            action["status"] = requested_status
+            action["updated_at"] = updated_at
+            action.setdefault("status_history", []).append({
+                "status": requested_status,
+                "timestamp": updated_at,
+            })
+            _store_action_in_db(connection, action)
+        _refresh_action_cache(action)
 
     return {
         "success": True,
@@ -709,35 +738,50 @@ def update_action_status(
 
 @app.post("/api/actions/{action_id}/execute")
 def execute_action(action_id: str):
-    action = next(
-        (item for item in ACTIONS if item["id"] == action_id),
-        None,
-    )
+    supported_types = {
+        "help_incident", "team_notification", "organizer_review",
+        "team_lead_followup", "late_arrival_update",
+    }
 
-    if action is None:
-        raise HTTPException(status_code=404, detail="Action not found")
+    # Claim execution with one atomic DB transition. A second concurrent
+    # request sees Executing and receives 409 instead of executing twice.
+    with ACTIONS_LOCK:
+        with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            action = _find_action_in_db(connection, action_id)
+            if action is None:
+                raise HTTPException(status_code=404, detail="Action not found")
+            if action.get("type") not in supported_types:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported action type: {action.get('type')}",
+                )
+            if action["status"] != "Approved":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Only Approved actions can be executed. "
+                        f"Current status: {action['status']}"
+                    ),
+                )
+            if action.get("execution") and action["execution"].get("success"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This action already completed successfully.",
+                )
 
-    if action["status"] != "Approved":
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Only Approved actions can be executed. "
-                f"Current status: {action['status']}"
-            ),
-        )
+            started_at = utc_now()
+            action["status"] = "Executing"
+            action["updated_at"] = started_at
+            action.setdefault("status_history", []).append({
+                "status": "Executing",
+                "timestamp": started_at,
+            })
+            _store_action_in_db(connection, action)
+        _refresh_action_cache(action)
 
-    if action.get("execution") is not None and action.get("execution", {}).get("success"):
-        raise HTTPException(
-            status_code=409,
-            detail="This action already completed successfully.",
-        )
-
+    # This code path is simulation-only; it has no external side effects.
     action_type = action["type"]
-    action["status"] = "Executing"
-    action["updated_at"] = utc_now()
-    action.setdefault("status_history", []).append({"status": "Executing", "timestamp": action["updated_at"]})
-    save_action(action)
-
     if action_type == "help_incident":
         outcome = (
             "Simulation successful: assistance request for "
@@ -745,48 +789,48 @@ def execute_action(action_id: str):
             "was prepared for the event operations team."
         )
     elif action_type == "team_notification":
-        outcome = (
-            "Simulation successful: a team notification was prepared "
-            "for delivery."
-        )
+        outcome = "Simulation successful: a team notification was prepared for delivery."
     elif action_type == "organizer_review":
-        outcome = (
-            "Simulation successful: the participant response was "
-            "prepared for organizer review."
-        )
+        outcome = "Simulation successful: the participant response was prepared for organizer review."
     elif action_type == "team_lead_followup":
-        outcome = (
-            "Simulation successful: team-lead follow-up was queued for organizer-approved contact."
-        )
-    elif action_type == "late_arrival_update":
+        outcome = "Simulation successful: team-lead follow-up was queued for organizer-approved contact."
+    else:
         outcome = (
             "Simulation successful: the organizer dispatch queue was updated "
             f"with an ETA of {action.get('eta_minutes')} minutes for "
             f"{action.get('participant_name', 'the participant')}."
         )
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported action type: {action_type}",
-        )
 
-    now = utc_now()
+    completed_at = utc_now()
     execution_record = {
         "mode": "simulation",
         "status": "simulated",
         "success": True,
         "message": outcome,
-        "started_at": now,
-        "completed_at": now,
+        "started_at": started_at,
+        "completed_at": completed_at,
         "real_world_action_performed": False,
     }
-
-    action["execution"] = execution_record
-    action.setdefault("execution_history", []).append(execution_record)
-    action["status"] = "Completed" if execution_record["success"] else "Failed"
-    action["updated_at"] = utc_now()
-    action.setdefault("status_history", []).append({"status": action["status"], "timestamp": action["updated_at"]})
-    save_action(action)
+    with ACTIONS_LOCK:
+        with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest = _find_action_in_db(connection, action_id)
+            if latest is None or latest.get("status") != "Executing":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Action execution claim was lost; refresh the action.",
+                )
+            latest["execution"] = execution_record
+            latest.setdefault("execution_history", []).append(execution_record)
+            latest["status"] = "Completed"
+            latest["updated_at"] = completed_at
+            latest.setdefault("status_history", []).append({
+                "status": "Completed",
+                "timestamp": completed_at,
+            })
+            _store_action_in_db(connection, latest)
+        action = latest
+        _refresh_action_cache(action)
 
     return {
         "success": True,
