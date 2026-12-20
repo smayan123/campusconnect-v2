@@ -318,7 +318,13 @@ def dispatch_incident(incident_id: str) -> dict[str, Any]:
         _write_json(db, "event_dispatches", dispatch["id"], dispatch)
         current = _read_json(db, "event_incidents", incident_id)
         if current:
-            current["status"] = "contact_pending"
+            rows = db.execute(
+                "SELECT data FROM event_dispatches WHERE incident_id=?",
+                (incident_id,),
+            ).fetchall()
+            current["status"] = _incident_status(
+                [json.loads(row["data"]) for row in rows]
+            )
             current["updated_at"] = now()
             current.setdefault("timeline", []).append({
                 "event": "dispatch_queued", "dispatch_id": dispatch["id"], "at": now()
