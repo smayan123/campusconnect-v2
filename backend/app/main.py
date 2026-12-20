@@ -1070,7 +1070,9 @@ def voice_eta(
     save_voice_session(CallSid, session)
 
     update_call_from_voice(CallSid, analysis)
-    generated_actions = generate_actions(analysis)
+    # The call-SID updater below is the single source of truth for Twilio ETA
+    # actions. Avoid also creating a generic action in generate_actions().
+    generated_actions = generate_actions(analysis, include_eta_action=False)
     if analysis.get("eta_minutes") is not None:
         dispatch_action = create_late_arrival_dispatch(analysis)
         if dispatch_action:
