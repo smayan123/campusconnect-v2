@@ -361,56 +361,97 @@ def update_call_from_voice(call_sid: str, analysis: dict):
     return call
 
 
+def _build_action_record(
+    action_type: str,
+    description: str,
+    original_message: str,
+    room_number: str | None = None,
+) -> dict:
+    """Build a new pending action without persisting it."""
+    created_at = utc_now()
+    return {
+        "id": f"ACTION-{uuid.uuid4().hex[:12].upper()}",
+        "type": action_type,
+        "description": description,
+        "original_message": original_message,
+        "room_number": room_number,
+        "status": "Pending",
+        "created_at": created_at,
+        "updated_at": created_at,
+        "status_history": [{"status": "Pending", "timestamp": created_at}],
+        "execution": None,
+        "execution_history": [],
+    }
+
+
+def _find_late_arrival_action_in_db(
+    connection: sqlite3.Connection,
+    call_sid: str,
+) -> dict | None:
+    """Find the one persisted ETA action for a Twilio call."""
+    rows = connection.execute("SELECT data FROM actions ORDER BY rowid DESC").fetchall()
+    for row in rows:
+        action = json.loads(row["data"])
+        if (
+            action.get("type") == "late_arrival_update"
+            and action.get("call_sid") == call_sid
+        ):
+            return action
+    return None
+
+
 def create_late_arrival_dispatch(analysis: dict):
-    """Create or update one persistent organizer action per Twilio call."""
+    """Create or update one persistent organizer action per Twilio call.
+
+    The database transaction is the cross-worker idempotency guard. The
+    in-process lock only protects this worker's in-memory action cache.
+    """
     call_sid = analysis.get("call_sid")
     eta = analysis.get("eta_minutes")
-    if eta is None:
+    if eta is None or not call_sid:
         return None
 
+    participant = analysis.get("participant_name") or "Participant"
+    team = analysis.get("team") or "their team"
+    description = (
+        f"{participant} from {team} expects to arrive in {eta} minutes. "
+        "Organizer dispatch update required."
+    )
+    original_message = (
+        analysis.get("original_message")
+        or analysis.get("previous_message")
+        or analysis.get("eta_message", "")
+    )
+
     with ACTIONS_LOCK:
-        for action in ACTIONS:
-            if (
-                action.get("type") == "late_arrival_update"
-                and action.get("call_sid") == call_sid
-            ):
+        with get_db_connection() as connection:
+            # SQLite serializes this claim across independent Uvicorn workers,
+            # not just threads sharing this process's RLock.
+            connection.execute("BEGIN IMMEDIATE")
+            action = _find_late_arrival_action_in_db(connection, call_sid)
+            updated_at = utc_now()
+            if action is None:
+                action = _build_action_record(
+                    action_type="late_arrival_update",
+                    description=description,
+                    original_message=original_message,
+                )
+                action.update({
+                    "call_sid": call_sid,
+                    "participant_name": participant,
+                    "team": team,
+                    "eta_minutes": eta,
+                })
+            else:
                 action.update({
                     "eta_minutes": eta,
-                    "description": (
-                        f"{analysis.get('participant_name', 'Participant')} from "
-                        f"{analysis.get('team', 'their team')} expects to arrive "
-                        f"in {eta} minutes. Organizer dispatch update required."
-                    ),
-                    "updated_at": utc_now(),
+                    "description": description,
+                    "updated_at": updated_at,
                 })
-                save_action(action)
-                return action
+            _store_action_in_db(connection, action)
 
-        now = utc_now()
-        action = create_action(
-            action_type="late_arrival_update",
-            description=(
-                f"{analysis.get('participant_name', 'Participant')} from "
-                f"{analysis.get('team', 'their team')} expects to arrive "
-                f"in {eta} minutes. Organizer dispatch update required."
-            ),
-            original_message=(
-                analysis.get("original_message")
-                or analysis.get("previous_message")
-                or analysis.get("eta_message", "")
-            ),
-        )
-        action.update({
-            "call_sid": call_sid,
-            "participant_name": analysis.get("participant_name", "Participant"),
-            "team": analysis.get("team", "Not assigned"),
-            "eta_minutes": eta,
-            "created_at": now,
-            "updated_at": now,
-        })
-        save_action(action)
-        return action
-
+        _refresh_action_cache(action)
+    return action
 
 def next_action_id():
     highest_number = 0
@@ -499,26 +540,12 @@ def create_action(
     original_message: str,
     room_number: str | None = None,
 ):
-    now = utc_now()
-
-    action = {
-        "id": f"ACTION-{uuid.uuid4().hex[:12].upper()}",
-        "type": action_type,
-        "description": description,
-        "original_message": original_message,
-        "room_number": room_number,
-        "status": "Pending",
-        "created_at": now,
-        "updated_at": now,
-        "status_history": [
-            {
-                "status": "Pending",
-                "timestamp": now,
-            }
-        ],
-        "execution": None,
-        "execution_history": [],
-    }
+    action = _build_action_record(
+        action_type=action_type,
+        description=description,
+        original_message=original_message,
+        room_number=room_number,
+    )
 
     # Keep the in-memory cache mutation in the same critical section as
     # persistence so GET /api/actions cannot replace the cache with a stale
@@ -531,7 +558,6 @@ def create_action(
         create_incident_from_action(action)
 
     return action
-
 
 def generate_actions(result: dict, *, include_eta_action: bool = True) -> list:
     generated_actions = []
