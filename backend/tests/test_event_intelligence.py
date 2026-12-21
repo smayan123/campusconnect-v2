@@ -291,3 +291,38 @@ def test_startup_recovers_actions_left_executing(isolated_database):
     assert recovered["status"] == "Failed"
     assert recovered["execution"]["success"] is False
     assert "server restart" in recovered["execution"]["message"]
+
+
+
+def test_twilio_eta_action_is_idempotent_across_workers(isolated_database, monkeypatch):
+    class Unlocked:
+        # Simulate separate application workers: their process-local locks
+        # do not coordinate, so only SQLite can protect the shared record.
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+    monkeypatch.setattr(main, "ACTIONS_LOCK", Unlocked())
+
+    def record_eta(minutes):
+        return main.create_late_arrival_dispatch({
+            "call_sid": "CA_CONCURRENT_ETA",
+            "participant_name": "Asha",
+            "team": "Team 12",
+            "eta_minutes": minutes,
+            "original_message": f"I will arrive in {minutes} minutes",
+        })
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(record_eta, range(10, 34)))
+
+    assert len({action["id"] for action in results}) == 1
+    persisted = [
+        action for action in event.all_rows("actions")
+        if action.get("type") == "late_arrival_update"
+        and action.get("call_sid") == "CA_CONCURRENT_ETA"
+    ]
+    assert len(persisted) == 1
+    assert persisted[0]["eta_minutes"] in range(10, 34)
