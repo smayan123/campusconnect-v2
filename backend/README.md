@@ -51,8 +51,26 @@ caller-supplied `acknowledged_by` values and records the authenticated
 organizer role. A missing server secret returns HTTP 503; an incorrect token
 returns HTTP 401.
 
+## Twilio webhook configuration
+
+Set `TWILIO_AUTH_TOKEN` and `PUBLIC_BASE_URL` before configuring Twilio voice callbacks.
+The POST endpoints `/api/voice/incoming`, `/api/voice/respond`, and
+`/api/voice/eta` validate the `X-Twilio-Signature` header against the public
+webhook URL and form fields. Requests fail closed when the auth token is missing
+or the signature is invalid. `TWILIO_FROM_NUMBER` is the documented sender
+variable; `TWILIO_PHONE_NUMBER` remains supported as a compatibility alias.
+The outbound voice URL defaults to `PUBLIC_BASE_URL/api/voice/incoming`;
+`TWILIO_VOICE_URL` can override it.
+
 ## Safety
 
-Mock calls remain enabled by default. Direct outbound calls are rejected when real-call mode is enabled; real contact must go through organizer approval. Event dispatch and room-change fan-out create persisted queue records and do not independently send real calls or SMS. Keep Twilio credentials in environment variables, never source control. Before real deployment add Twilio signature validation, consent/opt-out handling, quiet hours, delivery callbacks and retry caps.
+Mock calls remain enabled by default. The action-execution endpoint accepts
+`to_number`, `participant_name`, and `confirm_real_call`; it only creates
+unique mock call records and rejects any request that attempts to confirm a
+real call. Event dispatch and room-change fan-out create persisted queue
+records and do not independently send real calls or SMS. Keep Twilio
+credentials in environment variables, never source control. Real production
+calling still requires explicit operational review, consent/opt-out handling,
+quiet hours, delivery callbacks, and retry caps.
 
 SQLite defaults to `backend/app/campusconnect.db`; set `CAMPUSCONNECT_DB_PATH` to override the event-intelligence database path. The core API and event-intelligence router currently use the same default database location.
