@@ -453,17 +453,6 @@ def create_late_arrival_dispatch(analysis: dict):
         _refresh_action_cache(action)
     return action
 
-def next_action_id():
-    highest_number = 0
-    for action in ACTIONS:
-        try:
-            number = int(action["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"ACTION-{highest_number + 1:03d}"
-
-
 def next_incident_id():
     highest_number = 0
     for incident in get_incident_records():
