@@ -1,0 +1,235 @@
+import json
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from twilio.request_validator import RequestValidator
+
+from app import event_intelligence, main, twilio_service
+from app.ai.agent import process_participant_response
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    database_path = tmp_path / "api-hardening.db"
+    monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
+    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+    event_intelligence.init_db()
+    main.initialize_database()
+    return TestClient(main.app)
+
+
+def _approved_help_action():
+    action = main.create_action(
+        action_type="help_incident",
+        description="Participant needs assistance.",
+        original_message="I am lost.",
+        room_number="301",
+    )
+    main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Approved")
+    )
+    return action
+
+
+def test_execute_endpoint_consumes_payload_and_creates_unique_mock_call(
+    client, monkeypatch
+):
+    monkeypatch.setattr(main, "MOCK_CALLS", True)
+    monkeypatch.setattr(twilio_service, "MOCK_CALLS", True)
+    action = _approved_help_action()
+
+    response = client.post(
+        f"/api/actions/{action['id']}/execute",
+        json={
+            "to_number": "+919876543210",
+            "participant_name": "Asha Rao",
+            "confirm_real_call": False,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    call = payload["mock_call"]
+    assert call["name"] == "Asha Rao"
+    assert call["phoneNumber"] == "+919876543210"
+    assert call["call_sid"].startswith("MOCK-CALL-")
+    assert payload["execution"]["call_sid"] == call["call_sid"]
+    assert payload["execution"]["real_world_action_performed"] is False
+    assert main.find_call_by_sid(call["call_sid"])["name"] == "Asha Rao"
+
+
+def test_execute_endpoint_rejects_real_call_confirmation_without_claiming(
+    client,
+):
+    action = _approved_help_action()
+    response = client.post(
+        f"/api/actions/{action['id']}/execute",
+        json={
+            "to_number": "+919876543210",
+            "participant_name": "Asha Rao",
+            "confirm_real_call": True,
+        },
+    )
+
+    assert response.status_code == 409
+    assert main.get_action(action["id"])["status"] == "Approved"
+
+
+def test_mock_outbound_calls_receive_distinct_call_sids(monkeypatch):
+    monkeypatch.setattr(twilio_service, "MOCK_CALLS", True)
+    first = twilio_service.start_outbound_call("+919876543210", "Asha")
+    second = twilio_service.start_outbound_call("+919876543211", "Ravi")
+
+    assert first["success"] and second["success"]
+    assert first["call_sid"] != second["call_sid"]
+
+
+def test_voice_outcomes_are_read_from_sqlite_not_process_memory(client):
+    main.save_voice_outcome({"intent": "help_request", "message": "I am lost."})
+
+    assert client.get("/api/voice/outcomes").json() == [
+        {"intent": "help_request", "message": "I am lost."}
+    ]
+    assert client.get("/api/participant-responses").json() == [
+        {"intent": "help_request", "message": "I am lost."}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "form_data"),
+    [
+        ("/api/voice/incoming", {"CallSid": "CA_FORGED_1", "From": "+919876543210"}),
+        ("/api/voice/respond", {"CallSid": "CA_FORGED_2", "SpeechResult": "I am lost"}),
+        ("/api/voice/eta", {"CallSid": "CA_FORGED_3", "SpeechResult": "15 minutes"}),
+    ],
+)
+def test_voice_webhooks_reject_missing_twilio_signatures(
+    client, monkeypatch, path, form_data
+):
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test-auth-token")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://campusconnect.example")
+
+    response = client.post(path, data=form_data)
+
+    assert response.status_code == 403
+    call_sid = form_data["CallSid"]
+    assert main.get_voice_session(call_sid) is None
+
+
+def test_voice_webhook_accepts_a_valid_twilio_signature(client, monkeypatch):
+    token = "test-auth-token"
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", token)
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://campusconnect.example")
+    payload = {
+        "CallSid": "CA_VALID_SIGNATURE",
+        "SpeechResult": "I am lost",
+    }
+    url = "https://campusconnect.example/api/voice/respond"
+    signature = RequestValidator(token).compute_signature(url, payload)
+
+    response = client.post(
+        "/api/voice/respond",
+        data=payload,
+        headers={"X-Twilio-Signature": signature},
+    )
+
+    assert response.status_code == 200
+    assert main.get_voice_session("CA_VALID_SIGNATURE")["stage"] == "response_recorded"
+
+
+def test_missing_twilio_auth_token_fails_closed(client, monkeypatch):
+    monkeypatch.delenv("TWILIO_AUTH_TOKEN", raising=False)
+    response = client.post(
+        "/api/voice/eta",
+        data={"CallSid": "CA_NO_CONFIG", "SpeechResult": "15 minutes"},
+    )
+    assert response.status_code == 503
+
+
+def test_cors_uses_frontend_origin_and_limits_production_origins(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv(
+        "FRONTEND_ORIGIN",
+        "https://dashboard.campusconnect.example,https://admin.campusconnect.example",
+    )
+
+    assert main.configured_cors_origins() == [
+        "https://dashboard.campusconnect.example",
+        "https://admin.campusconnect.example",
+    ]
+
+
+def test_twilio_config_reads_documented_environment_names(monkeypatch):
+    monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15551234567")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://campusconnect.example")
+    monkeypatch.delenv("TWILIO_PHONE_NUMBER", raising=False)
+    monkeypatch.delenv("TWILIO_VOICE_URL", raising=False)
+
+    assert twilio_service.get_twilio_from_number() == "+15551234567"
+    assert (
+        twilio_service.get_twilio_voice_url()
+        == "https://campusconnect.example/api/voice/incoming"
+    )
+
+
+def test_help_intent_is_not_overwritten_by_future_eta():
+    result = process_participant_response(
+        "I'm lost, I'll arrive in 10 minutes"
+    )
+
+    assert result["intent"] == "help_request"
+    assert result["needs_help"] is True
+    assert result["eta_minutes"] == 10
+
+
+def test_old_worker_cannot_complete_a_retried_execution(client):
+    action = main.create_action(
+        action_type="team_notification",
+        description="Notify participant's team.",
+        original_message="Please notify my team.",
+    )
+    main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Approved")
+    )
+
+    stale = main.get_action(action["id"])
+    stale["status"] = "Executing"
+    stale["execution_started_at"] = "2000-01-01T00:00:00+00:00"
+    stale["execution_token"] = "old-worker-token"
+    with main.get_db_connection() as connection:
+        connection.execute(
+            "UPDATE actions SET data=? WHERE action_id=?",
+            (json.dumps(stale), action["id"]),
+        )
+
+    assert main.get_action(action["id"])["status"] == "Failed"
+    main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Pending")
+    )
+    main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Approved")
+    )
+
+    new_execution = main.get_action(action["id"])
+    new_execution["status"] = "Executing"
+    new_execution["execution_started_at"] = datetime.now(timezone.utc).isoformat()
+    new_execution["execution_token"] = "new-worker-token"
+    with main.get_db_connection() as connection:
+        connection.execute(
+            "UPDATE actions SET data=? WHERE action_id=?",
+            (json.dumps(new_execution), action["id"]),
+        )
+
+    with pytest.raises(HTTPException) as exc:
+        main._complete_action_execution(
+            action["id"],
+            "old-worker-token",
+            {"completed_at": main.utc_now(), "success": True},
+        )
+
+    assert exc.value.status_code == 409
+    persisted = main.get_action(action["id"])
+    assert persisted["status"] == "Executing"
+    assert persisted["execution_token"] == "new-worker-token"
