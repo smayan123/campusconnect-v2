@@ -1,6 +1,21 @@
 
 import os
+import uuid
 from typing import Any
+
+
+def get_twilio_from_number() -> str | None:
+    """Read the documented name, with the old variable retained as an alias."""
+    return os.getenv("TWILIO_FROM_NUMBER") or os.getenv("TWILIO_PHONE_NUMBER")
+
+
+def get_twilio_voice_url() -> str | None:
+    """Use an explicit webhook URL or derive it from the documented public base."""
+    configured_url = os.getenv("TWILIO_VOICE_URL")
+    if configured_url:
+        return configured_url
+    public_base_url = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+    return f"{public_base_url}/api/voice/incoming" if public_base_url else None
 
 # Mock mode is enabled by default.
 # Real Twilio calls require explicit configuration.
@@ -21,7 +36,7 @@ def start_outbound_call(
         return {
             "success": True,
             "mode": "mock",
-            "call_sid": "MOCK-CALL-001",
+            "call_sid": f"MOCK-CALL-{uuid.uuid4().hex.upper()}",
             "to": to_number,
             "participant": participant_name,
             "status": "queued",
@@ -30,8 +45,8 @@ def start_outbound_call(
 
     account_sid = os.getenv("TWILIO_ACCOUNT_SID")
     auth_token = os.getenv("TWILIO_AUTH_TOKEN")
-    from_number = os.getenv("TWILIO_PHONE_NUMBER")
-    voice_url = os.getenv("TWILIO_VOICE_URL")
+    from_number = get_twilio_from_number()
+    voice_url = get_twilio_voice_url()
 
     if not all([account_sid, auth_token, from_number, voice_url]):
         return {
