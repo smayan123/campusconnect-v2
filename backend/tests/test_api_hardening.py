@@ -233,3 +233,69 @@ def test_old_worker_cannot_complete_a_retried_execution(client):
     persisted = main.get_action(action["id"])
     assert persisted["status"] == "Executing"
     assert persisted["execution_token"] == "new-worker-token"
+
+
+@pytest.mark.parametrize(
+    "provider_result",
+    [
+        {"success": False, "mode": "mock", "error": "Mock provider unavailable."},
+        {"success": True, "mode": "twilio", "call_sid": "CA_NOT_ALLOWED"},
+    ],
+)
+def test_failed_or_non_mock_outbound_call_releases_execution_lease_immediately(
+    client, monkeypatch, provider_result
+):
+    monkeypatch.setattr(main, "MOCK_CALLS", True)
+    monkeypatch.setattr(twilio_service, "MOCK_CALLS", True)
+    monkeypatch.setattr(
+        main,
+        "start_outbound_call",
+        lambda **kwargs: provider_result,
+    )
+    action = _approved_help_action()
+
+    response = client.post(
+        f"/api/actions/{action['id']}/execute",
+        json={
+            "to_number": "+919876543210",
+            "participant_name": "Asha Rao",
+            "confirm_real_call": False,
+        },
+    )
+
+    assert response.status_code == 502
+    persisted = main.get_action(action["id"])
+    assert persisted["status"] == "Failed"
+    assert "execution_token" not in persisted
+    assert "execution_started_at" not in persisted
+    assert persisted["execution"]["success"] is False
+    assert persisted["execution"]["status"] == "failed"
+
+
+def test_mock_provider_exception_releases_execution_lease_immediately(
+    client, monkeypatch
+):
+    monkeypatch.setattr(main, "MOCK_CALLS", True)
+    monkeypatch.setattr(twilio_service, "MOCK_CALLS", True)
+
+    def raise_provider_error(**kwargs):
+        raise RuntimeError("temporary mock provider failure")
+
+    monkeypatch.setattr(main, "start_outbound_call", raise_provider_error)
+    action = _approved_help_action()
+
+    response = client.post(
+        f"/api/actions/{action['id']}/execute",
+        json={
+            "to_number": "+919876543210",
+            "participant_name": "Asha Rao",
+            "confirm_real_call": False,
+        },
+    )
+
+    assert response.status_code == 502
+    persisted = main.get_action(action["id"])
+    assert persisted["status"] == "Failed"
+    assert "execution_token" not in persisted
+    assert persisted["execution"]["success"] is False
+    assert "temporary mock provider failure" in persisted["execution"]["message"]
