@@ -869,6 +869,49 @@ def _complete_action_execution(
     return latest
 
 
+def _fail_action_execution(
+    action_id: str,
+    execution_token: str,
+    error_message: str,
+) -> dict:
+    """Persist a failed execution immediately, but only for its owning worker."""
+    failed_at = utc_now()
+    execution_record = {
+        "mode": "simulation",
+        "status": "failed",
+        "success": False,
+        "message": error_message,
+        "started_at": None,
+        "completed_at": failed_at,
+        "real_world_action_performed": False,
+    }
+    with ACTIONS_LOCK:
+        with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest = _find_action_in_db(connection, action_id)
+            if (
+                latest is None
+                or latest.get("status") != "Executing"
+                or latest.get("execution_token") != execution_token
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Action execution claim was lost; refresh the action.",
+                )
+            latest["execution"] = execution_record
+            latest.setdefault("execution_history", []).append(execution_record)
+            latest.pop("execution_started_at", None)
+            latest.pop("execution_token", None)
+            latest["status"] = "Failed"
+            latest["updated_at"] = failed_at
+            latest.setdefault("status_history", []).append({
+                "status": "Failed",
+                "timestamp": failed_at,
+            })
+            _store_action_in_db(connection, latest)
+    return latest
+
+
 @app.post("/api/actions/{action_id}/execute")
 def execute_action(
     action_id: str,
@@ -942,28 +985,37 @@ def execute_action(
     mock_call_record = None
     action_type = action["type"]
     if action_type == "help_incident" and to_number:
-        call_result = start_outbound_call(
-            to_number=to_number,
-            participant_name=participant_name,
-        )
-        if not call_result.get("success") or call_result.get("mode") != "mock":
-            raise HTTPException(
-                status_code=502,
-                detail=call_result.get("error", "Mock call could not be created."),
+        try:
+            call_result = start_outbound_call(
+                to_number=to_number,
+                participant_name=participant_name,
             )
-        call_sid = call_result["call_sid"]
-        now = utc_now()
-        mock_call_record = {
-            "id": call_sid,
-            "call_sid": call_sid,
-            "name": participant_name,
-            "team": action.get("team", "Not assigned"),
-            "status": "Queued",
-            "phoneNumber": to_number,
-            "createdAt": now,
-            "mode": "mock",
-        }
-        save_call(mock_call_record)
+            if not call_result.get("success") or call_result.get("mode") != "mock":
+                raise RuntimeError(
+                    call_result.get(
+                        "error",
+                        "Outbound call did not return a successful mock result.",
+                    )
+                )
+            call_sid = call_result.get("call_sid")
+            if not call_sid:
+                raise RuntimeError("Mock call provider returned no call SID.")
+            now = utc_now()
+            mock_call_record = {
+                "id": call_sid,
+                "call_sid": call_sid,
+                "name": participant_name,
+                "team": action.get("team", "Not assigned"),
+                "status": "Queued",
+                "phoneNumber": to_number,
+                "createdAt": now,
+                "mode": "mock",
+            }
+            save_call(mock_call_record)
+        except Exception as error:
+            failure_message = f"Mock outbound call failed: {error}"
+            _fail_action_execution(action_id, execution_token, failure_message)
+            raise HTTPException(status_code=502, detail=failure_message) from error
         outcome = (
             f"Mock outbound call queued for {participant_name}. "
             "No real-world call was placed."
