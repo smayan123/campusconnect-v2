@@ -1,4 +1,6 @@
 import pytest
+from fastapi.testclient import TestClient
+from twilio.request_validator import RequestValidator
 
 from app import event_intelligence, main
 from app.ai.agent import parse_eta_minutes, process_participant_response
@@ -106,7 +108,9 @@ def test_common_spoken_eta_numbers_include_twelve_fifty_and_half_hour():
 
 
 
-def test_twilio_eta_callback_creates_one_persisted_action(isolated_database):
+def test_twilio_eta_callback_creates_one_persisted_action(
+    isolated_database, monkeypatch
+):
     call_sid = "CA_INTEGRATION_001"
     call = {
         "id": call_sid,
@@ -118,12 +122,41 @@ def test_twilio_eta_callback_creates_one_persisted_action(isolated_database):
     }
     main.save_call(call)
 
-    # The first voice turn asks for an ETA; the second records it.
-    main.voice_respond(SpeechResult="I am running late", CallSid=call_sid)
+    token = "test-auth-token"
+    base_url = "https://campusconnect.example"
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", token)
+    monkeypatch.setenv("PUBLIC_BASE_URL", base_url)
+    client = TestClient(main.app)
+    validator = RequestValidator(token)
+
+    # The first signed voice turn asks for an ETA; the second records it.
+    respond_payload = {
+        "SpeechResult": "I am running late",
+        "CallSid": call_sid,
+    }
+    respond_url = f"{base_url}/api/voice/respond"
+    respond_signature = validator.compute_signature(respond_url, respond_payload)
+    response = client.post(
+        "/api/voice/respond",
+        data=respond_payload,
+        headers={"X-Twilio-Signature": respond_signature},
+    )
+    assert response.status_code == 200
     session = main.get_voice_session(call_sid)
     assert session and session["stage"] == "awaiting_eta"
 
-    main.voice_eta(SpeechResult="1.5 hours", CallSid=call_sid)
+    def post_eta(message):
+        payload = {"SpeechResult": message, "CallSid": call_sid}
+        url = f"{base_url}/api/voice/eta"
+        signature = validator.compute_signature(url, payload)
+        return client.post(
+            "/api/voice/eta",
+            data=payload,
+            headers={"X-Twilio-Signature": signature},
+        )
+
+    eta_response = post_eta("1.5 hours")
+    assert eta_response.status_code == 200
     actions = [
         action for action in main.get_actions()
         if action.get("type") == "late_arrival_update"
@@ -133,8 +166,9 @@ def test_twilio_eta_callback_creates_one_persisted_action(isolated_database):
     assert actions[0]["eta_minutes"] == 90
     assert main.find_call_by_sid(call_sid)["eta_minutes"] == 90
 
-    # A retried Twilio callback updates the same action instead of duplicating it.
-    main.voice_eta(SpeechResult="2 hours", CallSid=call_sid)
+    # A retried signed Twilio callback updates the same action instead of duplicating it.
+    retry_response = post_eta("2 hours")
+    assert retry_response.status_code == 200
     actions = [
         action for action in main.get_actions()
         if action.get("type") == "late_arrival_update"
