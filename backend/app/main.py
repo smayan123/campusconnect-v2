@@ -94,6 +94,10 @@ VOICE_OUTCOMES = []
 ACTIONS = []
 ACTIONS_LOCK = threading.RLock()
 
+# Action simulations should finish quickly. A five-minute lease leaves room for
+# scheduling pauses while avoiding recovery of another live worker's action.
+ACTION_EXECUTION_LEASE_SECONDS = 300
+
 # SQLite database is stored beside this file:
 # backend/app/campusconnect.db
 DATABASE_PATH = Path(os.getenv("CAMPUSCONNECT_DB_PATH", str(Path(__file__).resolve().parent / "campusconnect.db")))
@@ -113,6 +117,63 @@ def get_db_connection():
         raise
     finally:
         connection.close()
+
+
+def _recover_action_if_stale(
+    connection: sqlite3.Connection,
+    action: dict,
+    *,
+    current_time: datetime | None = None,
+) -> dict:
+    """Recover only expired execution leases, not actions owned by live workers."""
+    if action.get("status") != "Executing":
+        return action
+
+    now_value = current_time or datetime.now(timezone.utc)
+    started_value = action.get("execution_started_at")
+    try:
+        if not started_value:
+            raise ValueError("Missing execution start time")
+        started_at = datetime.fromisoformat(str(started_value).replace("Z", "+00:00"))
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        is_stale = (
+            now_value - started_at
+        ).total_seconds() >= ACTION_EXECUTION_LEASE_SECONDS
+    except (TypeError, ValueError, OverflowError):
+        # Rows without a usable lease timestamp cannot safely remain Executing.
+        is_stale = True
+
+    if not is_stale:
+        return action
+
+    recovered_at = now_value.isoformat()
+    interrupted = {
+        "mode": "simulation",
+        "status": "interrupted",
+        "success": False,
+        "message": (
+            "Execution was interrupted by a server restart or expired worker lease. "
+            "Re-approve before retrying."
+        ),
+        "started_at": action.get("execution_started_at"),
+        "completed_at": recovered_at,
+        "real_world_action_performed": False,
+    }
+    action["status"] = "Failed"
+    action["execution"] = interrupted
+    action.setdefault("execution_history", []).append(interrupted)
+    action.setdefault("status_history", []).append({
+        "status": "Failed",
+        "timestamp": recovered_at,
+    })
+    action["updated_at"] = recovered_at
+    action.pop("execution_started_at", None)
+    connection.execute(
+        "UPDATE actions SET data=? WHERE action_id=?",
+        (json.dumps(action), action["id"]),
+    )
+    return action
 
 
 def initialize_database():
@@ -169,6 +230,9 @@ def initialize_database():
         call_rows = connection.execute(
             "SELECT data FROM calls ORDER BY rowid DESC"
         ).fetchall()
+        # Serialize recovery with action claims. A newly starting worker must
+        # not mark another worker's recent execution as interrupted.
+        connection.execute("BEGIN IMMEDIATE")
         action_rows = connection.execute(
             "SELECT data FROM actions ORDER BY rowid"
         ).fetchall()
@@ -176,35 +240,11 @@ def initialize_database():
             "SELECT data FROM voice_outcomes ORDER BY id"
         ).fetchall()
 
-        # Persisted Executing rows were interrupted by a process restart.
-        # Mark them Failed so they can be deliberately re-approved and retried.
         action_records = []
         for row in action_rows:
-            action = json.loads(row["data"])
-            if action.get("status") == "Executing":
-                recovered_at = datetime.now(timezone.utc).isoformat()
-                interrupted = {
-                    "mode": "simulation",
-                    "status": "interrupted",
-                    "success": False,
-                    "message": "Execution was interrupted by a server restart. Re-approve before retrying.",
-                    "started_at": action.get("execution_started_at"),
-                    "completed_at": recovered_at,
-                    "real_world_action_performed": False,
-                }
-                action["status"] = "Failed"
-                action["execution"] = interrupted
-                action.setdefault("execution_history", []).append(interrupted)
-                action.setdefault("status_history", []).append({
-                    "status": "Failed",
-                    "timestamp": recovered_at,
-                })
-                action["updated_at"] = recovered_at
-                action.pop("execution_started_at", None)
-                connection.execute(
-                    "UPDATE actions SET data=? WHERE action_id=?",
-                    (json.dumps(action), action["id"]),
-                )
+            action = _recover_action_if_stale(
+                connection, json.loads(row["data"])
+            )
             action_records.append(action)
 
     CALLS.clear()
@@ -698,10 +738,14 @@ def get_actions():
     # mutating handlers; never expose an empty list during refresh.
     with ACTIONS_LOCK:
         with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 "SELECT data FROM actions ORDER BY rowid DESC"
             ).fetchall()
-        records = [json.loads(row["data"]) for row in rows]
+            records = [
+                _recover_action_if_stale(connection, json.loads(row["data"]))
+                for row in rows
+            ]
         ACTIONS[:] = records
         return records
 
@@ -761,7 +805,10 @@ def update_room_change_status(
 def get_action(action_id: str):
     # Query SQLite directly; a lookup must not clear/replace the shared cache.
     with get_db_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         action = _find_action_in_db(connection, action_id)
+        if action is not None:
+            action = _recover_action_if_stale(connection, action)
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
     return action
@@ -780,6 +827,7 @@ def update_action_status(
             action = _find_action_in_db(connection, action_id)
             if action is None:
                 raise HTTPException(status_code=404, detail="Action not found")
+            action = _recover_action_if_stale(connection, action)
 
             current_status = action["status"]
             requested_status = data.status
@@ -825,6 +873,7 @@ def execute_action(action_id: str):
             action = _find_action_in_db(connection, action_id)
             if action is None:
                 raise HTTPException(status_code=404, detail="Action not found")
+            action = _recover_action_if_stale(connection, action)
             if action.get("type") not in supported_types:
                 raise HTTPException(
                     status_code=400,
