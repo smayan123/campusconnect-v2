@@ -15,7 +15,6 @@ def isolated_database(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DATABASE_PATH", database_path)
     event.init_db()
     main.initialize_database()
-    main.ACTIONS[:] = []
     return database_path
 
 
@@ -168,13 +167,11 @@ def test_action_execution_is_claimed_once_under_concurrency(isolated_database):
     assert len(persisted["execution_history"]) == 1
 
 
-def test_get_action_reads_database_without_reloading_shared_cache(isolated_database):
+def test_get_action_reads_database_without_process_local_cache(isolated_database):
     _, dispatch = _create_team12_incident()
     action = event.create_lead_followup(dispatch["id"])["organizer_action"]
-    main.ACTIONS[:] = []
 
     assert main.get_action(action["id"])["id"] == action["id"]
-    assert main.ACTIONS == []
 
 
 def test_new_dispatch_does_not_reopen_an_arrived_incident(isolated_database):
