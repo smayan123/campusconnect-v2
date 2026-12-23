@@ -11,7 +11,6 @@ def isolated_database(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DATABASE_PATH", database_path)
     event_intelligence.init_db()
     main.initialize_database()
-    main.ACTIONS[:] = []
     return database_path
 from app.ai.voice_handler import process_eta_response, process_voice_response
 
@@ -118,7 +117,6 @@ def test_twilio_eta_callback_creates_one_persisted_action(isolated_database):
         "phoneNumber": "+919999999999",
     }
     main.save_call(call)
-    main.CALLS[:] = [call]
 
     # The first voice turn asks for an ETA; the second records it.
     main.voice_respond(SpeechResult="I am running late", CallSid=call_sid)
