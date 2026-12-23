@@ -2,16 +2,18 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
 import os
+import re
 import sqlite3
 import threading
 import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Form, HTTPException
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
+from twilio.request_validator import RequestValidator
 
 from app.ai.agent import process_participant_response
 from app.ai.voice_handler import (
@@ -34,12 +36,23 @@ app = FastAPI(
 
 app.include_router(event_intelligence_router)
 
+def configured_cors_origins() -> list[str]:
+    """Return configured frontend origins, retaining localhost only in development."""
+    origins = [
+        origin.strip()
+        for origin in os.getenv("FRONTEND_ORIGIN", "").split(",")
+        if origin.strip()
+    ]
+    if not origins:
+        origins = ["http://localhost:5173"]
+    if os.getenv("APP_ENV", "development").lower() in {"development", "dev", "test"}:
+        origins.extend(["http://localhost:5173", "http://127.0.0.1:5173"])
+    return list(dict.fromkeys(origins))
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=configured_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -53,6 +66,12 @@ class ParticipantMessage(BaseModel):
 class OutboundCallRequest(BaseModel):
     to_number: str
     participant_name: str = "Participant"
+
+
+class ActionExecuteRequest(BaseModel):
+    to_number: str | None = None
+    participant_name: str = "Participant"
+    confirm_real_call: bool = False
 
 
 class ActionStatusUpdate(BaseModel):
@@ -87,11 +106,8 @@ class RoomChangeUpdate(BaseModel):
     ]
 
 
-# Live call records are loaded from SQLite; no demo calls are pre-seeded.
-CALLS = []
-
-VOICE_OUTCOMES = []
-ACTIONS = []
+# SQLite is the source of truth. This lock only coordinates threads in this
+# process; BEGIN IMMEDIATE protects shared writes across worker processes.
 ACTIONS_LOCK = threading.RLock()
 
 # Action simulations should finish quickly. A five-minute lease leaves room for
@@ -169,6 +185,7 @@ def _recover_action_if_stale(
     })
     action["updated_at"] = recovered_at
     action.pop("execution_started_at", None)
+    action.pop("execution_token", None)
     connection.execute(
         "UPDATE actions SET data=? WHERE action_id=?",
         (json.dumps(action), action["id"]),
@@ -227,34 +244,15 @@ def initialize_database():
             """
         )
 
-        call_rows = connection.execute(
-            "SELECT data FROM calls ORDER BY rowid DESC"
-        ).fetchall()
         # Serialize recovery with action claims. A newly starting worker must
         # not mark another worker's recent execution as interrupted.
         connection.execute("BEGIN IMMEDIATE")
         action_rows = connection.execute(
             "SELECT data FROM actions ORDER BY rowid"
         ).fetchall()
-        outcome_rows = connection.execute(
-            "SELECT data FROM voice_outcomes ORDER BY id"
-        ).fetchall()
-
-        action_records = []
         for row in action_rows:
-            action = _recover_action_if_stale(
-                connection, json.loads(row["data"])
-            )
-            action_records.append(action)
+            _recover_action_if_stale(connection, json.loads(row["data"]))
 
-    CALLS.clear()
-    CALLS.extend(json.loads(row["data"]) for row in call_rows)
-
-    with ACTIONS_LOCK:
-        ACTIONS[:] = action_records
-
-    VOICE_OUTCOMES.clear()
-    VOICE_OUTCOMES.extend(json.loads(row["data"]) for row in outcome_rows)
 
 
 
@@ -288,7 +286,6 @@ def save_voice_outcome(outcome: dict):
             "INSERT INTO voice_outcomes (data) VALUES (?)",
             (json.dumps(outcome),),
         )
-    VOICE_OUTCOMES.append(outcome)
 
 
 def save_incident(incident: dict):
@@ -392,12 +389,6 @@ def update_call_from_voice(call_sid: str, analysis: dict):
     call["updatedAt"] = utc_now()
     save_call(call)
 
-    for index, existing in enumerate(CALLS):
-        if existing.get("id") == call_sid:
-            CALLS[index] = call
-            break
-    else:
-        CALLS.insert(0, call)
     return call
 
 
@@ -490,7 +481,6 @@ def create_late_arrival_dispatch(analysis: dict):
                 })
             _store_action_in_db(connection, action)
 
-        _refresh_action_cache(action)
     return action
 
 def next_incident_id():
@@ -581,7 +571,6 @@ def create_action(
     # snapshot while an action is being created.
     with ACTIONS_LOCK:
         save_action(action)
-        ACTIONS.append(action)
 
     if action_type in {"help_incident", "organizer_review"}:
         create_incident_from_action(action)
@@ -695,7 +684,11 @@ def get_calls():
 
 @app.get("/api/voice/outcomes")
 def get_voice_outcomes():
-    return VOICE_OUTCOMES
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            "SELECT data FROM voice_outcomes ORDER BY id"
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
 
 
 @app.get("/api/voice/sessions")
@@ -722,32 +715,17 @@ def _store_action_in_db(connection: sqlite3.Connection, action: dict) -> None:
     )
 
 
-def _refresh_action_cache(action: dict) -> None:
-    with ACTIONS_LOCK:
-        for index, existing in enumerate(ACTIONS):
-            if existing.get("id") == action["id"]:
-                ACTIONS[index] = action
-                break
-        else:
-            ACTIONS.insert(0, action)
-
-
 @app.get("/api/actions")
 def get_actions():
-    # Replace the cache in one assignment while holding the same lock used by
-    # mutating handlers; never expose an empty list during refresh.
-    with ACTIONS_LOCK:
-        with get_db_connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            rows = connection.execute(
-                "SELECT data FROM actions ORDER BY rowid DESC"
-            ).fetchall()
-            records = [
-                _recover_action_if_stale(connection, json.loads(row["data"]))
-                for row in rows
-            ]
-        ACTIONS[:] = records
-        return records
+    with get_db_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        rows = connection.execute(
+            "SELECT data FROM actions ORDER BY rowid DESC"
+        ).fetchall()
+        return [
+            _recover_action_if_stale(connection, json.loads(row["data"]))
+            for row in rows
+        ]
 
 
 @app.get("/api/incidents")
@@ -849,7 +827,6 @@ def update_action_status(
                 "timestamp": updated_at,
             })
             _store_action_in_db(connection, action)
-        _refresh_action_cache(action)
 
     return {
         "success": True,
@@ -858,15 +835,72 @@ def update_action_status(
     }
 
 
+def _complete_action_execution(
+    action_id: str,
+    execution_token: str,
+    execution_record: dict,
+) -> dict:
+    """Complete an action only when the caller still owns its execution claim."""
+    with ACTIONS_LOCK:
+        with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest = _find_action_in_db(connection, action_id)
+            if (
+                latest is None
+                or latest.get("status") != "Executing"
+                or latest.get("execution_token") != execution_token
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Action execution claim was lost; refresh the action.",
+                )
+            completed_at = execution_record["completed_at"]
+            latest["execution"] = execution_record
+            latest.setdefault("execution_history", []).append(execution_record)
+            latest.pop("execution_started_at", None)
+            latest.pop("execution_token", None)
+            latest["status"] = "Completed"
+            latest["updated_at"] = completed_at
+            latest.setdefault("status_history", []).append({
+                "status": "Completed",
+                "timestamp": completed_at,
+            })
+            _store_action_in_db(connection, latest)
+    return latest
+
+
 @app.post("/api/actions/{action_id}/execute")
-def execute_action(action_id: str):
+def execute_action(
+    action_id: str,
+    data: ActionExecuteRequest | None = None,
+):
+    data = data or ActionExecuteRequest()
+    to_number = (data.to_number or "").strip()
+    participant_name = data.participant_name.strip() or "Participant"
+
+    # Real outbound calls are deliberately unavailable through this endpoint.
+    if data.confirm_real_call:
+        raise HTTPException(
+            status_code=409,
+            detail="Real calls are disabled. Set confirm_real_call=false to run the mock workflow.",
+        )
+    if to_number and not re.fullmatch(r"\+[1-9]\d{7,14}", to_number):
+        raise HTTPException(
+            status_code=422,
+            detail="to_number must use E.164 international format.",
+        )
+    if to_number and not MOCK_CALLS:
+        raise HTTPException(
+            status_code=409,
+            detail="Mock calls are disabled; real outbound calls are not permitted here.",
+        )
+
     supported_types = {
         "help_incident", "team_notification", "organizer_review",
         "team_lead_followup", "late_arrival_update",
     }
 
-    # Claim execution with one atomic DB transition. A second concurrent
-    # request sees Executing and receives 409 instead of executing twice.
+    # Claim the execution atomically and give this worker a unique fencing token.
     with ACTIONS_LOCK:
         with get_db_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -894,19 +928,47 @@ def execute_action(action_id: str):
                 )
 
             started_at = utc_now()
+            execution_token = uuid.uuid4().hex
             action["status"] = "Executing"
             action["execution_started_at"] = started_at
+            action["execution_token"] = execution_token
             action["updated_at"] = started_at
             action.setdefault("status_history", []).append({
                 "status": "Executing",
                 "timestamp": started_at,
             })
             _store_action_in_db(connection, action)
-        _refresh_action_cache(action)
 
-    # This code path is simulation-only; it has no external side effects.
+    mock_call_record = None
     action_type = action["type"]
-    if action_type == "help_incident":
+    if action_type == "help_incident" and to_number:
+        call_result = start_outbound_call(
+            to_number=to_number,
+            participant_name=participant_name,
+        )
+        if not call_result.get("success") or call_result.get("mode") != "mock":
+            raise HTTPException(
+                status_code=502,
+                detail=call_result.get("error", "Mock call could not be created."),
+            )
+        call_sid = call_result["call_sid"]
+        now = utc_now()
+        mock_call_record = {
+            "id": call_sid,
+            "call_sid": call_sid,
+            "name": participant_name,
+            "team": action.get("team", "Not assigned"),
+            "status": "Queued",
+            "phoneNumber": to_number,
+            "createdAt": now,
+            "mode": "mock",
+        }
+        save_call(mock_call_record)
+        outcome = (
+            f"Mock outbound call queued for {participant_name}. "
+            "No real-world call was placed."
+        )
+    elif action_type == "help_incident":
         outcome = (
             "Simulation successful: assistance request for "
             f"{action.get('room_number') or 'an unspecified location'} "
@@ -935,33 +997,21 @@ def execute_action(action_id: str):
         "completed_at": completed_at,
         "real_world_action_performed": False,
     }
-    with ACTIONS_LOCK:
-        with get_db_connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            latest = _find_action_in_db(connection, action_id)
-            if latest is None or latest.get("status") != "Executing":
-                raise HTTPException(
-                    status_code=409,
-                    detail="Action execution claim was lost; refresh the action.",
-                )
-            latest["execution"] = execution_record
-            latest.setdefault("execution_history", []).append(execution_record)
-            latest.pop("execution_started_at", None)
-            latest["status"] = "Completed"
-            latest["updated_at"] = completed_at
-            latest.setdefault("status_history", []).append({
-                "status": "Completed",
-                "timestamp": completed_at,
-            })
-            _store_action_in_db(connection, latest)
-        action = latest
-        _refresh_action_cache(action)
+    if mock_call_record:
+        execution_record["call_sid"] = mock_call_record["call_sid"]
+        execution_record["to_number_masked"] = (
+            "*" * max(0, len(to_number) - 4) + to_number[-4:]
+        )
+    completed_action = _complete_action_execution(
+        action_id, execution_token, execution_record
+    )
 
     return {
         "success": True,
         "message": "Action execution simulation completed.",
         "execution": execution_record,
-        "action": action,
+        "action": completed_action,
+        "mock_call": mock_call_record,
     }
 
 
@@ -989,7 +1039,6 @@ def create_outbound_call(data: OutboundCallRequest):
             "call_sid": call_sid,
         }
         save_call(call_record)
-        CALLS.insert(0, call_record)
         result["call_record"] = call_record
 
     return result
@@ -1018,7 +1067,33 @@ def participant_response(data: ParticipantMessage):
 
 @app.get("/api/participant-responses")
 def get_participant_responses():
-    return VOICE_OUTCOMES
+    return get_voice_outcomes()
+
+
+async def _validate_twilio_webhook(request: Request) -> None:
+    """Reject voice callbacks that do not carry a valid Twilio signature."""
+    auth_token = os.getenv("TWILIO_AUTH_TOKEN")
+    if not auth_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Twilio webhook validation is not configured.",
+        )
+    signature = request.headers.get("X-Twilio-Signature")
+    if not signature:
+        raise HTTPException(status_code=403, detail="Missing Twilio signature.")
+
+    public_base_url = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+    if public_base_url:
+        webhook_url = f"{public_base_url}{request.url.path}"
+        if request.url.query:
+            webhook_url = f"{webhook_url}?{request.url.query}"
+    else:
+        webhook_url = str(request.url)
+
+    form_data = dict(await request.form())
+    validator = RequestValidator(auth_token)
+    if not validator.validate(webhook_url, form_data, signature):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature.")
 
 
 @app.get("/api/voice/incoming")
@@ -1027,17 +1102,18 @@ def voice_incoming_get():
 
 
 @app.post("/api/voice/incoming")
-def voice_incoming(CallSid: str = Form(default=""), From: str = Form(default="")):
+async def voice_incoming(
+    request: Request,
+    CallSid: str = Form(default=""),
+    From: str = Form(default=""),
+):
+    await _validate_twilio_webhook(request)
     call_record = find_call_by_sid(CallSid)
     if call_record:
         call_record["status"] = "Connected"
         call_record["connectedAt"] = utc_now()
         call_record["updatedAt"] = utc_now()
         save_call(call_record)
-        for index, existing in enumerate(CALLS):
-            if existing.get("id") == CallSid:
-                CALLS[index] = call_record
-                break
     session = {
         "call_sid": CallSid,
         "participant_name": (call_record or {}).get("name", "Participant"),
@@ -1053,10 +1129,12 @@ def voice_incoming(CallSid: str = Form(default=""), From: str = Form(default="")
 
 
 @app.post("/api/voice/respond")
-def voice_respond(
+async def voice_respond(
+    request: Request,
     SpeechResult: str = Form(default=""),
     CallSid: str = Form(default=""),
 ):
+    await _validate_twilio_webhook(request)
     if not SpeechResult.strip():
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -1105,10 +1183,12 @@ def voice_respond(
 
 
 @app.post("/api/voice/eta")
-def voice_eta(
+async def voice_eta(
+    request: Request,
     SpeechResult: str = Form(default=""),
     CallSid: str = Form(default=""),
 ):
+    await _validate_twilio_webhook(request)
     session = get_voice_session(CallSid)
     if not session:
         session = {
