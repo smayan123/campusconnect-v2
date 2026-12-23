@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -292,6 +293,46 @@ def test_startup_recovers_actions_left_executing(isolated_database):
     assert recovered["execution"]["success"] is False
     assert "server restart" in recovered["execution"]["message"]
 
+
+
+def test_startup_does_not_recover_a_recent_execution_from_another_worker(isolated_database):
+    _, dispatch = _create_team12_incident()
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    main.update_action_status(action["id"], main.ActionStatusUpdate(status="Approved"))
+    running = main.get_action(action["id"])
+    running["status"] = "Executing"
+    running["execution_started_at"] = datetime.now(timezone.utc).isoformat()
+    with main.get_db_connection() as connection:
+        connection.execute(
+            "UPDATE actions SET data=? WHERE action_id=?",
+            (__import__("json").dumps(running), action["id"]),
+        )
+
+    # A second worker importing the application must not fail this live action.
+    main.initialize_database()
+    still_running = main.get_action(action["id"])
+    assert still_running["status"] == "Executing"
+    assert still_running["execution_started_at"] == running["execution_started_at"]
+    assert still_running.get("execution") is None
+
+
+def test_action_read_recovers_an_expired_execution_lease(isolated_database):
+    _, dispatch = _create_team12_incident()
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    main.update_action_status(action["id"], main.ActionStatusUpdate(status="Approved"))
+    interrupted = main.get_action(action["id"])
+    interrupted["status"] = "Executing"
+    interrupted["execution_started_at"] = "2000-01-01T00:00:00+00:00"
+    with main.get_db_connection() as connection:
+        connection.execute(
+            "UPDATE actions SET data=? WHERE action_id=?",
+            (__import__("json").dumps(interrupted), action["id"]),
+        )
+
+    recovered = main.get_action(action["id"])
+    assert recovered["status"] == "Failed"
+    assert recovered["execution"]["success"] is False
+    assert "expired worker lease" in recovered["execution"]["message"]
 
 
 def test_twilio_eta_action_is_idempotent_across_workers(isolated_database, monkeypatch):
