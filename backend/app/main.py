@@ -96,6 +96,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-Request-ID", "X-Total-Count", "X-Limit", "X-Offset",
+        "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After",
+    ],
+    max_age=600,
 )
 
 # The demo dashboard polls five Event Intelligence reads every eight seconds
@@ -124,7 +129,7 @@ async def request_context_and_event_rate_limit(request: Request, call_next):
     )
     request_token = _request_id_context.set(request_id)
     try:
-        if request.url.path.startswith("/api/event/"):
+        if request.method != "OPTIONS" and request.url.path.startswith("/api/event/"):
             client_host = request.client.host if request.client else "unknown"
             now_monotonic = time.monotonic()
             window_seconds = _positive_setting("EVENT_API_RATE_WINDOW_SECONDS", 60)
@@ -164,7 +169,7 @@ async def request_context_and_event_rate_limit(request: Request, call_next):
 
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
-        if request.url.path.startswith("/api/event/"):
+        if request.method != "OPTIONS" and request.url.path.startswith("/api/event/"):
             response.headers["X-RateLimit-Limit"] = str(
                 _positive_setting("EVENT_API_RATE_LIMIT_PER_MINUTE", 120)
             )
