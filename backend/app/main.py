@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 import json
 import os
 import re
@@ -30,10 +30,19 @@ event_intelligence_router = event_intelligence.router
 print("CAMPUSCONNECT MAIN.PY LOADED")
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Initialize persisted schemas at application startup, not module import.
+    initialize_database()
+    event_intelligence.init_db()
+    yield
+
+
 app = FastAPI(
     title="CampusConnect API",
     description="Backend API for CampusConnect event operations",
     version="1.2.0",
+    lifespan=lifespan,
 )
 
 app.include_router(event_intelligence_router)
@@ -507,12 +516,7 @@ def next_room_change_id():
     return f"ROOM-{highest_number + 1:03d}"
 
 
-# Initialize both SQLite schemas when the ASGI application starts, not when
-# importing modules for tests, scripts, or tooling.
-@app.on_event("startup")
-def initialize_application_databases():
-    initialize_database()
-    event_intelligence.init_db()
+# Database creation is managed by the application lifespan above.
 
 
 ALLOWED_TRANSITIONS = {
