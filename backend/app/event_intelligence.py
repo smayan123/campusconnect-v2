@@ -11,12 +11,12 @@ import re
 import secrets
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter(tags=["event intelligence"])
@@ -182,11 +182,23 @@ def _require_organizer_token(token: str | None) -> str:
     if not expected:
         raise HTTPException(
             status_code=503,
-            detail="Room acknowledgements are disabled until CAMPUSCONNECT_ORGANIZER_TOKEN is configured.",
+            detail="Event Intelligence API is disabled until CAMPUSCONNECT_ORGANIZER_TOKEN is configured.",
         )
     if not token or not secrets.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="A valid organizer token is required.")
     return "organizer"
+
+
+def _require_event_organizer(
+    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
+) -> str:
+    """Protect every Event Intelligence route, including reads containing contact data."""
+    return _require_organizer_token(x_organizer_token)
+
+
+# FastAPI applies router dependencies to every route when the router is included
+# by the application. Direct service-level calls in unit tests remain unaffected.
+router.dependencies.append(Depends(_require_event_organizer))
 
 
 def parse_eta_minutes(text: str | None) -> int | None:
@@ -248,11 +260,75 @@ def _incident_status(dispatches: list[dict[str, Any]]) -> str:
         if status in statuses:
             return status
 
-    terminal_statuses = {"arrived", "closed", "resolved"}
+    terminal_statuses = {"arrived", "closed", "resolved", "expired"}
     if any(status not in terminal_statuses for status in statuses):
         return "contact_pending"
 
-    return "arrived" if "arrived" in statuses else "resolved"
+    if "arrived" in statuses:
+        return "arrived"
+    if statuses & {"closed", "resolved"}:
+        return "resolved"
+    # Expiry means another outreach attempt may be queued; it is not resolution.
+    return "open"
+
+
+def _positive_env_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _dispatch_expiry_at(dispatch: dict[str, Any]) -> datetime | None:
+    """Return the expiry deadline for unattended queued and ETA dispatches."""
+    status = dispatch.get("status")
+    if status == "queued":
+        started_at = _parse_timestamp(dispatch.get("created_at"))
+        ttl_seconds = _positive_env_int("EVENT_DISPATCH_QUEUE_TTL_SECONDS", 900)
+    elif status == "eta_received":
+        started_at = _parse_timestamp(dispatch.get("updated_at"))
+        eta_minutes = dispatch.get("eta_minutes")
+        if not isinstance(eta_minutes, int) or eta_minutes <= 0:
+            return None
+        ttl_seconds = (
+            eta_minutes * 60
+            + _positive_env_int("EVENT_DISPATCH_ETA_GRACE_SECONDS", 300)
+        )
+    else:
+        return None
+
+    return started_at + timedelta(seconds=ttl_seconds) if started_at else None
+
+
+def _expire_stale_dispatch(dispatch: dict[str, Any], current_time: datetime) -> bool:
+    deadline = _dispatch_expiry_at(dispatch)
+    if deadline is None or deadline > current_time:
+        return False
+
+    expired_at = current_time.isoformat()
+    previous_status = dispatch.get("status")
+    dispatch["status"] = "expired"
+    dispatch["expired_at"] = expired_at
+    dispatch["updated_at"] = expired_at
+    dispatch.setdefault("timeline", []).append({
+        "event": "dispatch_expired",
+        "previous_status": previous_status,
+        "at": expired_at,
+    })
+    return True
 
 
 @router.post("/api/event/seed-demo")
@@ -329,16 +405,25 @@ def dispatch_incident(incident_id: str) -> dict[str, Any]:
             (incident_id,),
         ).fetchall()
         existing_dispatches = [json.loads(row["data"]) for row in rows]
-        terminal_statuses = {"arrived", "closed", "resolved"}
+        current_time = datetime.now(timezone.utc)
+        for previous_dispatch in existing_dispatches:
+            if _expire_stale_dispatch(previous_dispatch, current_time):
+                _write_json(
+                    db, "event_dispatches", previous_dispatch["id"], previous_dispatch
+                )
+
+        terminal_statuses = {"arrived", "closed", "resolved", "expired"}
         active_dispatches = [
             item for item in existing_dispatches
             if item.get("status") not in terminal_statuses
         ]
+        resolved_dispatches = [
+            item for item in existing_dispatches
+            if item.get("status") in {"arrived", "closed", "resolved"}
+        ]
 
-        dispatch_reused = bool(existing_dispatches)
         if active_dispatches:
-            # Prefer the dispatch that currently needs the most organizer
-            # attention when repairing data written before idempotency existed.
+            # Preserve unresolved organizer attention before routine retries.
             priority = {
                 "needs_help": 0,
                 "needs_clarification": 1,
@@ -349,10 +434,11 @@ def dispatch_incident(incident_id: str) -> dict[str, Any]:
                 active_dispatches,
                 key=lambda item: priority.get(item.get("status"), 4),
             )
-        elif existing_dispatches:
-            # Arrival/closure is terminal for this incident. A retry must not
-            # create a fresh dispatch and accidentally reopen resolved work.
-            dispatch = existing_dispatches[0]
+            dispatch_reused = True
+        elif resolved_dispatches:
+            # A completed incident stays terminal; only expired work can be retried.
+            dispatch = resolved_dispatches[0]
+            dispatch_reused = True
         else:
             participant = next(
                 (p for p in team.get("participants", [])
