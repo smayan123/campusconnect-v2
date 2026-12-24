@@ -4,75 +4,62 @@
 
 From the repository root:
 
-```bash
+~~~bash
+cp .env.example .env
+# Set a long random CAMPUSCONNECT_ORGANIZER_TOKEN in .env.
 cd backend
 python -m venv .venv
-# Windows: .venv\\Scripts\\activate
+# Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-Open `http://127.0.0.1:8000/docs` for API documentation. Set frontend `VITE_API_BASE_URL=http://127.0.0.1:8000`.
-
-For local secrets, copy the root template and load it explicitly when starting
-Uvicorn:
-
-```bash
-# From the backend directory
-cp ../.env.example ../.env
-# Add a long random value for CAMPUSCONNECT_ORGANIZER_TOKEN in ../.env
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file ../.env
-```
+~~~
 
-The organizer token is required by the Event Intelligence room-acknowledgement
-screen. Enter the same value in its password field; do not add it to a
-`VITE_` variable or commit the private `.env` file.
+Open http://127.0.0.1:8000/docs for the live OpenAPI schema. Set frontend VITE_API_BASE_URL=http://127.0.0.1:8000 only when the frontend needs a non-default API origin.
 
-## Event intelligence demo
+The backend uses SQLite by default at backend/app/campusconnect.db. The core API and Event Intelligence router use the same default database location. Set CAMPUSCONNECT_DB_PATH only when you need to override the event database location.
 
-1. POST `/api/event/seed-demo` to create synthetic teams and participants.
-2. GET `/api/event/teams`; Team 12's absent participant is `P12-B`.
-3. POST `/api/event/incidents` with `{"team_id":"TEAM-12","participant_id":"P12-B","kind":"missing_participant","description":"Participant missing at check-in","priority":1}`.
-4. POST `/api/event/incidents/{incident_id}/dispatch`.
-5. POST `/api/event/dispatches/{dispatch_id}/response` with `{"message":"Running late","eta":"1 hour 30 minutes"}`.
-6. POST `/api/event/dispatches/{dispatch_id}/follow-up`. This creates a persisted Pending Action Queue item requiring organizer approval.
-7. POST `/api/event/room-changes` with `{"old_room":"A-204","new_room":"C-301"}`; acknowledge returned team dispatches with `/api/event/room-changes/{change_id}/ack/{dispatch_id}`.
+## Event Intelligence demo
 
-## Organizer acknowledgement security
+All Event Intelligence routes require X-Organizer-Token with the value configured by CAMPUSCONNECT_ORGANIZER_TOKEN. This includes GET routes that return team, participant, dispatch, incident, room-change, and summary data.
 
-Room-change acknowledgements require a server-side organizer credential. Set
-`CAMPUSCONNECT_ORGANIZER_TOKEN` in the backend environment to a long random
-secret before running the API. Never commit the value or expose it through a
-frontend `VITE_` variable. The Event Intelligence screen asks the organizer
-to enter the token when recording acknowledgements; it is held only in page
-memory and sent in the `X-Organizer-Token` request header. The API ignores
-caller-supplied `acknowledged_by` values and records the authenticated
-organizer role. A missing server secret returns HTTP 503; an incorrect token
-returns HTTP 401.
+1. Enter the organizer token in the Event Intelligence dashboard.
+2. POST /api/event/seed-demo to create the synthetic teams and participants.
+3. GET /api/event/teams; Team 12's absent participant is P12-B.
+4. POST /api/event/incidents with {"team_id":"TEAM-12","participant_id":"P12-B","kind":"missing_participant","description":"Participant missing at check-in","priority":1}.
+5. POST /api/event/incidents/{incident_id}/dispatch.
+6. POST /api/event/dispatches/{dispatch_id}/response with {"message":"Running late","eta":"1 hour 30 minutes"}.
+7. POST /api/event/dispatches/{dispatch_id}/follow-up. This creates a persisted Pending Action Queue item requiring organizer approval.
+8. POST /api/event/room-changes with {"old_room":"A-204","new_room":"C-301"}; acknowledge returned team dispatches with /api/event/room-changes/{change_id}/ack/{dispatch_id}.
+
+The complete implemented route list and request models are in ../docs/api-contract.md.
+
+## Organizer token
+
+Set CAMPUSCONNECT_ORGANIZER_TOKEN to a long random secret in the backend environment. The Event Intelligence dashboard asks the organizer to enter it and sends it in the X-Organizer-Token header for all Event Intelligence reads and writes. The value is held only in page memory; never put it in a VITE_ variable or commit it.
+
+If the backend token is unset, Event Intelligence routes fail closed with HTTP 503. A missing or incorrect request token returns HTTP 401. The API ignores caller-supplied acknowledged_by identity and records the authenticated organizer role for room acknowledgements.
+
+## Dispatch lifecycle
+
+- Unanswered queued dispatches expire after EVENT_DISPATCH_QUEUE_TTL_SECONDS (default 900 seconds).
+- eta_received dispatches expire after the reported ETA plus EVENT_DISPATCH_ETA_GRACE_SECONDS (default 300 seconds).
+- Expired records remain in SQLite with a dispatch_expired timeline event. A subsequent dispatch request can create a fresh dispatch.
+- needs_help and needs_clarification are not auto-expired; they remain open for an organizer.
+- arrived, closed, and resolved remain terminal.
+
+These rules are evaluated when dispatch is retried; there is no independent background expiry worker.
 
 ## Twilio webhook configuration
 
-Set `TWILIO_AUTH_TOKEN` and `PUBLIC_BASE_URL` before configuring Twilio voice callbacks.
-The POST endpoints `/api/voice/incoming`, `/api/voice/respond`, and
-`/api/voice/eta` validate the `X-Twilio-Signature` header against the public
-webhook URL and form fields. Requests fail closed when the auth token is missing
-or the signature is invalid. **This validation is required even in mock-call
-mode; mock mode does not bypass inbound webhook signature checks.**
-`TWILIO_FROM_NUMBER` is the documented sender
-variable; `TWILIO_PHONE_NUMBER` remains supported as a compatibility alias.
-The outbound voice URL defaults to `PUBLIC_BASE_URL/api/voice/incoming`;
-`TWILIO_VOICE_URL` can override it.
+Set TWILIO_AUTH_TOKEN and PUBLIC_BASE_URL before configuring Twilio voice callbacks. The POST endpoints /api/voice/incoming, /api/voice/respond, and /api/voice/eta validate the X-Twilio-Signature header against the public webhook URL and form fields. Requests fail closed when the auth token is missing or the signature is invalid. **This validation is required even in mock-call mode; mock mode does not bypass inbound webhook signature checks.**
 
-## Safety
+TWILIO_FROM_NUMBER is the documented sender variable; TWILIO_PHONE_NUMBER remains supported as a compatibility alias. The outbound voice URL defaults to PUBLIC_BASE_URL/api/voice/incoming; TWILIO_VOICE_URL can override it.
 
-Mock calls remain enabled by default. The action-execution endpoint accepts
-`to_number`, `participant_name`, and `confirm_real_call`; it only creates
-unique mock call records and rejects any request that attempts to confirm a
-real call. Event dispatch and room-change fan-out create persisted queue
-records and do not independently send real calls or SMS. Keep Twilio
-credentials in environment variables, never source control. Real production
-calling still requires explicit operational review, consent/opt-out handling,
-quiet hours, delivery callbacks, and retry caps.
+## Safety and current limitations
 
-SQLite defaults to `backend/app/campusconnect.db`; set `CAMPUSCONNECT_DB_PATH` to override the event-intelligence database path. The core API and event-intelligence router currently use the same default database location.
+- Mock calls remain enabled by default. The action-execution endpoint creates unique mock call records and rejects requests that attempt to confirm a real call.
+- Event dispatch and room-change fan-out create persisted queue records. They do not independently send real calls or SMS.
+- Use only synthetic participant records in the demo. Keep Twilio credentials and organizer tokens in environment variables, never source control.
+- Real calling or messaging requires explicit operational review, consent and opt-out handling, quiet hours, delivery callbacks, retry caps, and monitoring.
+- The current MVP has no independent event watcher, scheduler/worker, WebSocket event stream, or PostgreSQL deployment.
