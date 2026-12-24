@@ -299,3 +299,81 @@ def test_mock_provider_exception_releases_execution_lease_immediately(
     assert "execution_token" not in persisted
     assert persisted["execution"]["success"] is False
     assert "temporary mock provider failure" in persisted["execution"]["message"]
+
+
+def test_voice_incoming_moves_sqlite_work_off_the_async_event_loop(client, monkeypatch):
+    import threading
+
+    thread_ids = {}
+
+    async def skip_validation(request):
+        thread_ids["event_loop"] = threading.get_ident()
+
+    original_save = main.save_voice_session
+
+    def tracked_save(call_sid, session):
+        thread_ids["database_worker"] = threading.get_ident()
+        return original_save(call_sid, session)
+
+    monkeypatch.setattr(main, "_validate_twilio_webhook", skip_validation)
+    monkeypatch.setattr(main, "save_voice_session", tracked_save)
+
+    response = client.post(
+        "/api/voice/incoming",
+        data={"CallSid": "CA_THREAD_OFFLOAD", "From": "+919876543210"},
+    )
+
+    assert response.status_code == 200
+    assert thread_ids["database_worker"] != thread_ids["event_loop"]
+    assert main.get_voice_session("CA_THREAD_OFFLOAD")["stage"] == "awaiting_initial_response"
+
+
+def test_main_list_routes_support_pagination_without_changing_array_bodies(client):
+    main.save_call({"id": "CA_PAGE_1", "name": "First"})
+    main.save_call({"id": "CA_PAGE_2", "name": "Second"})
+    main.save_voice_outcome({"intent": "first"})
+    main.save_voice_outcome({"intent": "second"})
+    main.save_voice_session("CA_PAGE_1", {"call_sid": "CA_PAGE_1"})
+    main.save_voice_session("CA_PAGE_2", {"call_sid": "CA_PAGE_2"})
+    main.create_action("team_notification", "First action", "first")
+    main.create_action("team_notification", "Second action", "second")
+    main.save_incident({"id": "INC-PAGE-1", "description": "First"})
+    main.save_incident({"id": "INC-PAGE-2", "description": "Second"})
+    main.save_room_change({"id": "ROOM-PAGE-1", "team": "First"})
+    main.save_room_change({"id": "ROOM-PAGE-2", "team": "Second"})
+
+    endpoints = [
+        "/api/calls",
+        "/api/voice/outcomes",
+        "/api/voice/sessions",
+        "/api/actions",
+        "/api/incidents",
+        "/api/room-changes",
+        "/api/participant-responses",
+    ]
+    for endpoint in endpoints:
+        response = client.get(f"{endpoint}?limit=1&offset=1")
+        assert response.status_code == 200
+        assert isinstance(response.json(), list)
+        assert len(response.json()) == 1
+        assert response.headers["X-Total-Count"] == "2"
+        assert response.headers["X-Limit"] == "1"
+        assert response.headers["X-Offset"] == "1"
+
+
+def test_event_api_rate_limit_returns_429_with_retry_after(client, monkeypatch):
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "rate-limit-secret")
+    monkeypatch.setenv("EVENT_API_RATE_LIMIT_PER_MINUTE", "2")
+    main._EVENT_RATE_LIMITS.clear()
+
+    headers = {"X-Organizer-Token": "rate-limit-secret"}
+    first = client.get("/api/event/teams", headers=headers)
+    second = client.get("/api/event/teams", headers=headers)
+    third = client.get("/api/event/teams", headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 429
+    assert int(third.headers["Retry-After"]) >= 1
+    assert third.headers["X-Request-ID"]
+    main._EVENT_RATE_LIMITS.clear()
