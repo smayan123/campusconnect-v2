@@ -94,7 +94,10 @@ npm run build
 - The Event Intelligence API is mounted at /api/event; it does not use an /api/v1 prefix.
 - Every Event Intelligence route, including GET routes that return participant and team contact details, requires X-Organizer-Token.
 - Configure CAMPUSCONNECT_ORGANIZER_TOKEN in the backend environment. An unset server token fails closed with HTTP 503; a missing or incorrect request token returns HTTP 401.
-- Inbound Twilio voice callbacks validate X-Twilio-Signature using TWILIO_AUTH_TOKEN and PUBLIC_BASE_URL.
+- Inbound Twilio voice callbacks validate X-Twilio-Signature using TWILIO_AUTH_TOKEN and PUBLIC_BASE_URL. Synchronous database and processing work runs on AnyIO worker threads, not the asyncio event loop.
+- List endpoints accept limit and offset (default limit 50, maximum 200) and return X-Total-Count, X-Limit, and X-Offset headers while keeping the existing JSON-array response body.
+- Event Intelligence routes are rate-limited per client IP (default 120 requests per 60 seconds per application worker); the in-memory limiter is a demo safeguard, not a shared multi-worker production limiter.
+- Responses include X-Request-ID. Voice/action log records include request/call/action context.
 - The included event records are synthetic. Mock action execution and event dispatch do not place real calls or send real messages.
 - Never commit .env, credentials, real participant details, or the local SQLite database.
 
