@@ -115,6 +115,18 @@ function EventOperations() {
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([])
   const [organizerToken, setOrganizerToken] = useState('')
 
+  const eventRequest = useCallback(
+    <T,>(path: string, init?: RequestInit) =>
+      request<T>(path, {
+        ...init,
+        headers: {
+          ...(init?.headers || {}),
+          'X-Organizer-Token': organizerToken.trim(),
+        },
+      }),
+    [organizerToken],
+  )
+
   const selectedTeam = useMemo(
     () => teams.find((team) => team.id === teamId),
     [teams, teamId],
@@ -126,16 +138,17 @@ function EventOperations() {
   )
 
   const refresh = useCallback(async () => {
+    if (!organizerToken.trim()) return
     setLoading(true)
     setError('')
     try {
       const [teamData, incidentData, dispatchData, roomData, summaryData] =
         await Promise.all([
-          request<Team[]>('/api/event/teams'),
-          request<Incident[]>('/api/event/incidents'),
-          request<Dispatch[]>('/api/event/dispatches'),
-          request<RoomChange[]>('/api/event/room-changes'),
-          request<Summary>('/api/event/summary'),
+          eventRequest<Team[]>('/api/event/teams'),
+          eventRequest<Incident[]>('/api/event/incidents'),
+          eventRequest<Dispatch[]>('/api/event/dispatches'),
+          eventRequest<RoomChange[]>('/api/event/room-changes'),
+          eventRequest<Summary>('/api/event/summary'),
         ])
       setTeams(teamData)
       setIncidents(incidentData)
@@ -153,13 +166,14 @@ function EventOperations() {
     } finally {
       setLoading(false)
     }
-  }, [teamId])
+  }, [teamId, eventRequest, organizerToken])
 
   useEffect(() => {
+    if (!organizerToken.trim()) return
     void refresh()
     const interval = window.setInterval(() => void refresh(), 8000)
     return () => window.clearInterval(interval)
-  }, [refresh])
+  }, [refresh, organizerToken])
 
   useEffect(() => {
     if (!selectedTeam) return
@@ -175,7 +189,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      await request('/api/event/seed-demo', { method: 'POST' })
+      await eventRequest('/api/event/seed-demo', { method: 'POST' })
       await refresh()
       setNotice('Synthetic demo teams loaded. No participants have been contacted.')
     } catch (err) {
@@ -191,7 +205,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      await request('/api/event/incidents', {
+      await eventRequest('/api/event/incidents', {
         method: 'POST',
         body: JSON.stringify({
           team_id: teamId,
@@ -216,7 +230,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      await request(`/api/event/incidents/${encodeURIComponent(incidentId)}/dispatch`, {
+      await eventRequest(`/api/event/incidents/${encodeURIComponent(incidentId)}/dispatch`, {
         method: 'POST',
       })
       await refresh()
@@ -245,7 +259,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      await request(`/api/event/dispatches/${encodeURIComponent(dispatch.id)}/response`, {
+      await eventRequest(`/api/event/dispatches/${encodeURIComponent(dispatch.id)}/response`, {
         method: 'POST',
         body: JSON.stringify({
           message,
@@ -269,7 +283,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      const result = await request<{ organizer_action: { id: string } }>(
+      const result = await eventRequest<{ organizer_action: { id: string } }>(
         `/api/event/dispatches/${encodeURIComponent(dispatch.id)}/follow-up`,
         { method: 'POST' },
       )
@@ -288,7 +302,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      await request('/api/event/room-changes', {
+      await eventRequest('/api/event/room-changes', {
         method: 'POST',
         body: JSON.stringify({
           old_room: oldRoom.trim(),
@@ -311,7 +325,7 @@ function EventOperations() {
     setError('')
     setNotice('')
     try {
-      await request(
+      await eventRequest(
         `/api/event/room-changes/${encodeURIComponent(change.id)}/ack/${encodeURIComponent(dispatch.id)}`,
         {
           method: 'POST',
@@ -331,17 +345,31 @@ function EventOperations() {
   return (
     <div className="space-y-6">
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/20 bg-slate-900 p-5">
-        <div>
+        <div className="min-w-64 flex-1">
           <h3 className="text-lg font-semibold">Event intelligence and dispatch</h3>
           <p className="mt-1 text-sm text-slate-400">
             Persistent Team 12 check-in workflow and room-change acknowledgement tracking.
           </p>
+          <label className="mt-3 block max-w-xl text-sm text-slate-300">
+            Organizer access token
+            <input
+              type="password"
+              autoComplete="off"
+              value={organizerToken}
+              onChange={(event) => setOrganizerToken(event.target.value)}
+              placeholder="Enter CAMPUSCONNECT_ORGANIZER_TOKEN to unlock event data"
+              className={fieldClass}
+            />
+            <span className="mt-1 block text-xs text-slate-500">
+              Required for all Event Intelligence reads and writes. The token stays in page memory only.
+            </span>
+          </label>
         </div>
         <div className="flex gap-2">
-          <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving}>
+          <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving || !organizerToken.trim()}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button type="button" className={buttonClass} onClick={() => void seedDemo()} disabled={saving}>
+          <button type="button" className={buttonClass} onClick={() => void seedDemo()} disabled={saving || !organizerToken.trim()}>
             {saving ? 'Working…' : 'Seed synthetic demo'}
           </button>
         </div>
@@ -481,20 +509,6 @@ function EventOperations() {
             Each affected team gets an individual queued notification. A change completes only when every selected team acknowledges it.
           </p>
         </div>
-        <label className="mb-4 block max-w-xl text-sm text-slate-300">
-          Organizer acknowledgement token
-          <input
-            type="password"
-            autoComplete="off"
-            value={organizerToken}
-            onChange={(event) => setOrganizerToken(event.target.value)}
-            placeholder="Enter the backend CAMPUSCONNECT_ORGANIZER_TOKEN"
-            className={fieldClass}
-          />
-          <span className="mt-1 block text-xs text-slate-500">
-            Required to apply room acknowledgements. The token stays in this page's memory and is not saved to the repository.
-          </span>
-        </label>
         <form onSubmit={createRoomChange} className="grid gap-3 md:grid-cols-2">
           <label className="text-sm text-slate-300">
             Current room
