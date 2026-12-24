@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
@@ -397,8 +397,8 @@ def seed_demo() -> dict[str, Any]:
 @router.get("/api/event/teams")
 def list_teams(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     rows, total = _read_page("event_teams", limit, offset)
     _set_page_headers(response, total, limit, offset)
@@ -408,8 +408,8 @@ def list_teams(
 @router.get("/api/event/incidents")
 def list_incidents(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     rows, total = _read_page("event_incidents", limit, offset)
     _set_page_headers(response, total, limit, offset)
@@ -535,8 +535,8 @@ def dispatch_incident(incident_id: str) -> dict[str, Any]:
 @router.get("/api/event/dispatches")
 def list_dispatches(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     rows, total = _read_page("event_dispatches", limit, offset)
     _set_page_headers(response, total, limit, offset)
@@ -706,8 +706,8 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
 @router.get("/api/event/room-changes")
 def list_room_changes(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     rows, total = _read_page("event_room_changes", limit, offset)
     _set_page_headers(response, total, limit, offset)
