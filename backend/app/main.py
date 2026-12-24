@@ -1187,14 +1187,7 @@ async def voice_respond(
     CallSid: str = Form(default=""),
 ):
     await _validate_twilio_webhook(request)
-    if not SpeechResult.strip():
-        xml = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<Response><Say language="en-IN">'
-            'Sorry, I could not understand your response. Goodbye.'
-            '</Say></Response>'
-        )
-        return Response(content=xml, media_type="application/xml")
+    speech_text = (SpeechResult or "").strip()
 
     session = get_voice_session(CallSid) or {
         "call_sid": CallSid,
@@ -1203,16 +1196,33 @@ async def voice_respond(
         "stage": "awaiting_initial_response",
         "eta_minutes": None,
     }
-    result = process_voice_response(SpeechResult)
+    result = process_voice_response(speech_text)
     analysis = result["analysis"]
+
+    if not speech_text:
+        # Silence on the initial prompt is still an operational outcome. Keep
+        # it visible to organizers instead of returning before persistence.
+        analysis["needs_review"] = True
+        analysis["status"] = "needs_review"
+        twiml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Response><Say language="en-IN">'
+            'Sorry, I could not understand your response. Goodbye.'
+            '</Say></Response>'
+        )
+    else:
+        twiml = result["twiml"]
     analysis["participant_name"] = session.get("participant_name", "Participant")
     analysis["team"] = session.get("team", "Not assigned")
     analysis["call_sid"] = CallSid
 
     session["last_intent"] = analysis.get("intent")
-    session["last_message"] = SpeechResult
+    session["last_message"] = speech_text
     session["updated_at"] = utc_now()
-    if analysis.get("intent") == "late_arrival" and analysis.get("eta_minutes") is None:
+    if not speech_text:
+        session["stage"] = "response_needs_review"
+        session["eta_minutes"] = None
+    elif analysis.get("intent") == "late_arrival" and analysis.get("eta_minutes") is None:
         session["stage"] = "awaiting_eta"
     else:
         session["stage"] = "response_recorded"
@@ -1231,7 +1241,7 @@ async def voice_respond(
         "actions": generated_actions,
         "session_stage": session["stage"],
     })
-    return Response(content=result["twiml"], media_type="application/xml")
+    return Response(content=twiml, media_type="application/xml")
 
 
 @app.post("/api/voice/eta")
