@@ -464,8 +464,12 @@ def _read_json_page(
 
 
 def _set_pagination_headers(
-    response: Response, total: int, limit: int, offset: int
+    response: Response | None, total: int, limit: int, offset: int
 ) -> None:
+    # HTTP requests receive pagination metadata; direct service/test calls
+    # may omit FastAPI's injected Response object.
+    if response is None:
+        return
     response.headers["X-Total-Count"] = str(total)
     response.headers["X-Limit"] = str(limit)
     response.headers["X-Offset"] = str(offset)
@@ -836,7 +840,7 @@ def health():
 
 @app.get("/api/calls")
 def get_calls(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -847,7 +851,7 @@ def get_calls(
 
 @app.get("/api/voice/outcomes")
 def get_voice_outcomes(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -858,7 +862,7 @@ def get_voice_outcomes(
 
 @app.get("/api/voice/sessions")
 def get_voice_sessions(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -884,7 +888,7 @@ def _store_action_in_db(connection: sqlite3.Connection, action: dict) -> None:
 
 @app.get("/api/actions")
 def get_actions(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -907,7 +911,7 @@ def get_actions(
 
 @app.get("/api/incidents")
 def get_incidents(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -918,7 +922,7 @@ def get_incidents(
 
 @app.get("/api/room-changes")
 def get_room_changes(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
@@ -1312,7 +1316,7 @@ def participant_response(data: ParticipantMessage):
 
 @app.get("/api/participant-responses")
 def get_participant_responses(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
