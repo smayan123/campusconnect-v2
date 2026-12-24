@@ -244,22 +244,36 @@ DATABASE_PATH = Path(os.getenv("CAMPUSCONNECT_DB_PATH", str(Path(__file__).resol
 
 @contextmanager
 def get_db_connection():
-    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DATABASE_PATH, timeout=30, isolation_level="DEFERRED")
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout=30000")
+    connection = None
     try:
+        DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(
+            DATABASE_PATH, timeout=30, isolation_level="DEFERRED"
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout=30000")
         yield connection
         connection.commit()
-    except Exception:
-        logger.exception("SQLite transaction failed; rolling back")
-        try:
-            connection.rollback()
-        except sqlite3.Error:
-            logger.exception("SQLite rollback failed")
+    except Exception as error:
+        if isinstance(error, HTTPException):
+            logger.warning(
+                "SQLite transaction aborted by HTTP error status=%s",
+                error.status_code,
+            )
+        else:
+            logger.exception("SQLite connection or transaction failed")
+        if connection is not None:
+            try:
+                connection.rollback()
+            except sqlite3.Error:
+                logger.exception("SQLite rollback failed")
         raise
     finally:
-        connection.close()
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                logger.exception("SQLite connection close failed")
 
 
 def _recover_action_if_stale(
