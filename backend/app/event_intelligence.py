@@ -62,8 +62,6 @@ def init_db() -> None:
         """)
 
 
-init_db()
-
 
 def _allowed_table(table: str) -> None:
     if table not in {
@@ -240,13 +238,21 @@ def parse_eta_minutes(text: str | None) -> int | None:
 
 
 def _incident_status(dispatches: list[dict[str, Any]]) -> str:
+    """Keep an incident open while any dispatch still needs attention."""
+    if not dispatches:
+        return "open"
+
     statuses = {item.get("status") for item in dispatches}
-    # An arrival is terminal for the missing-participant incident. A later
-    # clarification from another dispatch must never reopen it.
-    for status in ("arrived", "needs_help", "needs_clarification", "eta_received"):
+    # An unresolved attention state must win over another dispatch's arrival.
+    for status in ("needs_help", "needs_clarification", "eta_received"):
         if status in statuses:
             return status
-    return "contact_pending" if dispatches else "open"
+
+    terminal_statuses = {"arrived", "closed", "resolved"}
+    if any(status not in terminal_statuses for status in statuses):
+        return "contact_pending"
+
+    return "arrived" if "arrived" in statuses else "resolved"
 
 
 @router.post("/api/event/seed-demo")
@@ -308,49 +314,82 @@ def create_incident(data: IncidentCreate) -> dict[str, Any]:
 
 @router.post("/api/event/incidents/{incident_id}/dispatch")
 def dispatch_incident(incident_id: str) -> dict[str, Any]:
-    incident = get_row("event_incidents", incident_id)
-    if not incident:
-        raise HTTPException(404, "Incident not found")
-    team = get_row("event_teams", incident["team_id"])
-    if not team:
-        raise HTTPException(404, "Team not found")
-    participant = next(
-        (p for p in team.get("participants", [])
-         if p.get("id") == incident.get("participant_id")),
-        None,
-    )
-    dispatch = {
-        "id": "DSP-" + uuid.uuid4().hex[:10].upper(),
-        "incident_id": incident_id,
-        "team_id": team["id"],
-        "participant_id": incident.get("participant_id"),
-        "participant_name": participant["name"] if participant else "Participant",
-        "status": "queued",
-        "attempts": 0,
-        "eta_minutes": None,
-        "created_at": now(),
-        "updated_at": now(),
-        "timeline": [{"event": "dispatch_queued", "at": now()}],
-    }
     with connect() as db:
+        # Serialize duplicate checks and inserts across threads and workers.
         db.execute("BEGIN IMMEDIATE")
-        _write_json(db, "event_dispatches", dispatch["id"], dispatch)
-        current = _read_json(db, "event_incidents", incident_id)
-        if current:
-            rows = db.execute(
-                "SELECT data FROM event_dispatches WHERE incident_id=?",
-                (incident_id,),
-            ).fetchall()
-            current["status"] = _incident_status(
-                [json.loads(row["data"]) for row in rows]
+        incident = _read_json(db, "event_incidents", incident_id)
+        if not incident:
+            raise HTTPException(404, "Incident not found")
+        team = _read_json(db, "event_teams", incident["team_id"])
+        if not team:
+            raise HTTPException(404, "Team not found")
+
+        rows = db.execute(
+            "SELECT data FROM event_dispatches WHERE incident_id=? ORDER BY rowid DESC",
+            (incident_id,),
+        ).fetchall()
+        existing_dispatches = [json.loads(row["data"]) for row in rows]
+        terminal_statuses = {"arrived", "closed", "resolved"}
+        active_dispatches = [
+            item for item in existing_dispatches
+            if item.get("status") not in terminal_statuses
+        ]
+
+        dispatch_reused = bool(existing_dispatches)
+        if active_dispatches:
+            # Prefer the dispatch that currently needs the most organizer
+            # attention when repairing data written before idempotency existed.
+            priority = {
+                "needs_help": 0,
+                "needs_clarification": 1,
+                "eta_received": 2,
+                "queued": 3,
+            }
+            dispatch = min(
+                active_dispatches,
+                key=lambda item: priority.get(item.get("status"), 4),
             )
-            current["updated_at"] = now()
-            current.setdefault("timeline", []).append({
-                "event": "dispatch_queued", "dispatch_id": dispatch["id"], "at": now()
+        elif existing_dispatches:
+            # Arrival/closure is terminal for this incident. A retry must not
+            # create a fresh dispatch and accidentally reopen resolved work.
+            dispatch = existing_dispatches[0]
+        else:
+            participant = next(
+                (p for p in team.get("participants", [])
+                 if p.get("id") == incident.get("participant_id")),
+                None,
+            )
+            created = now()
+            dispatch = {
+                "id": "DSP-" + uuid.uuid4().hex[:10].upper(),
+                "incident_id": incident_id,
+                "team_id": team["id"],
+                "participant_id": incident.get("participant_id"),
+                "participant_name": participant["name"] if participant else "Participant",
+                "status": "queued",
+                "attempts": 0,
+                "eta_minutes": None,
+                "created_at": created,
+                "updated_at": created,
+                "timeline": [{"event": "dispatch_queued", "at": created}],
+            }
+            _write_json(db, "event_dispatches", dispatch["id"], dispatch)
+            existing_dispatches.append(dispatch)
+            dispatch_reused = False
+
+        incident["status"] = _incident_status(existing_dispatches)
+        incident["updated_at"] = now()
+        if not dispatch_reused:
+            incident.setdefault("timeline", []).append({
+                "event": "dispatch_queued",
+                "dispatch_id": dispatch["id"],
+                "at": incident["updated_at"],
             })
-            _write_json(db, "event_incidents", incident_id, current)
+        _write_json(db, "event_incidents", incident_id, incident)
+
     return {
         "dispatch": dispatch,
+        "dispatch_reused": dispatch_reused,
         "call_mode": "mock_or_manual",
         "note": "Dispatch queued only. No call or SMS is sent by this endpoint.",
     }
