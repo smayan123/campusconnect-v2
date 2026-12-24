@@ -299,7 +299,9 @@ def _dispatch_expiry_at(dispatch: dict[str, Any]) -> datetime | None:
         started_at = _parse_timestamp(dispatch.get("created_at"))
         ttl_seconds = _positive_env_int("EVENT_DISPATCH_QUEUE_TTL_SECONDS", 900)
     elif status == "eta_received":
-        started_at = _parse_timestamp(dispatch.get("updated_at"))
+        started_at = _parse_timestamp(
+            dispatch.get("eta_received_at") or dispatch.get("updated_at")
+        )
         eta_minutes = dispatch.get("eta_minutes")
         if not isinstance(eta_minutes, int) or eta_minutes <= 0:
             return None
@@ -508,6 +510,7 @@ def record_dispatch_response(dispatch_id: str, data: DispatchResponse) -> dict[s
             elif eta is not None:
                 dispatch["status"] = "eta_received"
                 dispatch["eta_minutes"] = eta
+                dispatch["eta_received_at"] = dispatch["updated_at"]
             else:
                 dispatch["status"] = "needs_clarification"
         dispatch.setdefault("timeline", []).append({
