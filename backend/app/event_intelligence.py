@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter(tags=["event intelligence"])
@@ -102,6 +102,29 @@ def all_rows(table: str) -> list[dict[str, Any]]:
         ).fetchall()
     return [json.loads(row["data"]) for row in rows]
 
+
+def _read_page(
+    table: str, limit: int, offset: int
+) -> tuple[list[dict[str, Any]], int]:
+    """Return a bounded page and total count for an Event Intelligence list."""
+    _allowed_table(table)
+    with connect() as db:
+        total = db.execute(
+            f"SELECT COUNT(*) AS total FROM {table}"
+        ).fetchone()["total"]
+        rows = db.execute(
+            f"SELECT data FROM {table} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows], int(total)
+
+
+def _set_page_headers(
+    response: Response, total: int, limit: int, offset: int
+) -> None:
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Limit"] = str(limit)
+    response.headers["X-Offset"] = str(offset)
 
 def get_row(table: str, item_id: str) -> dict[str, Any] | None:
     _allowed_table(table)
@@ -368,13 +391,25 @@ def seed_demo() -> dict[str, Any]:
 
 
 @router.get("/api/event/teams")
-def list_teams() -> list[dict[str, Any]]:
-    return all_rows("event_teams")
+def list_teams(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    rows, total = _read_page("event_teams", limit, offset)
+    _set_page_headers(response, total, limit, offset)
+    return rows
 
 
 @router.get("/api/event/incidents")
-def list_incidents() -> list[dict[str, Any]]:
-    return all_rows("event_incidents")
+def list_incidents(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    rows, total = _read_page("event_incidents", limit, offset)
+    _set_page_headers(response, total, limit, offset)
+    return rows
 
 
 @router.post("/api/event/incidents")
@@ -494,8 +529,14 @@ def dispatch_incident(incident_id: str) -> dict[str, Any]:
 
 
 @router.get("/api/event/dispatches")
-def list_dispatches() -> list[dict[str, Any]]:
-    return all_rows("event_dispatches")
+def list_dispatches(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    rows, total = _read_page("event_dispatches", limit, offset)
+    _set_page_headers(response, total, limit, offset)
+    return rows
 
 
 @router.post("/api/event/dispatches/{dispatch_id}/response")
@@ -659,8 +700,14 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
 
 
 @router.get("/api/event/room-changes")
-def list_room_changes() -> list[dict[str, Any]]:
-    return all_rows("event_room_changes")
+def list_room_changes(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    rows, total = _read_page("event_room_changes", limit, offset)
+    _set_page_headers(response, total, limit, offset)
+    return rows
 
 
 @router.post("/api/event/room-changes/{change_id}/ack/{dispatch_id}")
