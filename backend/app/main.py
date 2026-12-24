@@ -1,17 +1,22 @@
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager, contextmanager
+from collections import deque
+from contextvars import ContextVar
+import anyio
 import json
+import logging
 import os
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from twilio.request_validator import RequestValidator
 
@@ -27,7 +32,31 @@ from app import event_intelligence
 event_intelligence_router = event_intelligence.router
 
 
-print("CAMPUSCONNECT MAIN.PY LOADED")
+_request_id_context: ContextVar[str] = ContextVar("request_id", default="-")
+_call_sid_context: ContextVar[str] = ContextVar("call_sid", default="-")
+_action_id_context: ContextVar[str] = ContextVar("action_id", default="-")
+
+
+class RequestContextFilter(logging.Filter):
+    """Attach request and workflow identifiers to every application log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = getattr(record, "request_id", _request_id_context.get())
+        record.call_sid = getattr(record, "call_sid", _call_sid_context.get())
+        record.action_id = getattr(record, "action_id", _action_id_context.get())
+        return True
+
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format=(
+        "%(asctime)s %(levelname)s request_id=%(request_id)s "
+        "call_sid=%(call_sid)s action_id=%(action_id)s "
+        "%(name)s: %(message)s"
+    ),
+)
+logger = logging.getLogger("campusconnect")
+logger.addFilter(RequestContextFilter())
 
 
 @asynccontextmanager
@@ -68,6 +97,84 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# The demo dashboard polls five Event Intelligence reads every eight seconds
+# (about 38 requests/minute). The default allows normal use while bounding
+# accidental loops. This in-memory limiter is per worker; multi-worker
+# deployments should move the counter to Redis or an API gateway.
+_EVENT_RATE_LIMITS: dict[str, deque[float]] = {}
+_EVENT_RATE_LIMIT_LOCK = threading.Lock()
+
+
+def _positive_setting(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+@app.middleware("http")
+async def request_context_and_event_rate_limit(request: Request, call_next):
+    supplied_id = request.headers.get("X-Request-ID", "").strip()
+    request_id = (
+        supplied_id
+        if supplied_id and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", supplied_id)
+        else uuid.uuid4().hex
+    )
+    request_token = _request_id_context.set(request_id)
+    try:
+        if request.url.path.startswith("/api/event/"):
+            client_host = request.client.host if request.client else "unknown"
+            now_monotonic = time.monotonic()
+            window_seconds = _positive_setting("EVENT_API_RATE_WINDOW_SECONDS", 60)
+            limit = _positive_setting("EVENT_API_RATE_LIMIT_PER_MINUTE", 120)
+            retry_after = None
+            remaining = 0
+            with _EVENT_RATE_LIMIT_LOCK:
+                requests = _EVENT_RATE_LIMITS.setdefault(client_host, deque())
+                while requests and requests[0] <= now_monotonic - window_seconds:
+                    requests.popleft()
+                if len(requests) >= limit:
+                    retry_after = max(1, int(requests[0] + window_seconds - now_monotonic + 0.999))
+                else:
+                    requests.append(now_monotonic)
+                    remaining = max(0, limit - len(requests))
+                if len(_EVENT_RATE_LIMITS) > 4096:
+                    oldest_key = next(iter(_EVENT_RATE_LIMITS))
+                    if oldest_key != client_host:
+                        _EVENT_RATE_LIMITS.pop(oldest_key, None)
+
+            if retry_after is not None:
+                logger.warning(
+                    "Event API rate limit exceeded client=%s path=%s",
+                    client_host,
+                    request.url.path,
+                )
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many Event Intelligence requests. Retry shortly."},
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "X-Request-ID": request_id,
+                        "X-RateLimit-Limit": str(limit),
+                        "X-RateLimit-Remaining": "0",
+                    },
+                )
+
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        if request.url.path.startswith("/api/event/"):
+            response.headers["X-RateLimit-Limit"] = str(
+                _positive_setting("EVENT_API_RATE_LIMIT_PER_MINUTE", 120)
+            )
+            response.headers["X-RateLimit-Remaining"] = str(remaining)
+        return response
+    except Exception:
+        logger.exception("Unhandled request exception method=%s path=%s", request.method, request.url.path)
+        raise
+    finally:
+        _request_id_context.reset(request_token)
 
 
 class ParticipantMessage(BaseModel):
@@ -140,7 +247,11 @@ def get_db_connection():
         yield connection
         connection.commit()
     except Exception:
-        connection.rollback()
+        logger.exception("SQLite transaction failed; rolling back")
+        try:
+            connection.rollback()
+        except sqlite3.Error:
+            logger.exception("SQLite rollback failed")
         raise
     finally:
         connection.close()
@@ -317,6 +428,42 @@ def get_incident_records():
             "SELECT data FROM incidents ORDER BY rowid DESC"
         ).fetchall()
     return [json.loads(row["data"]) for row in rows]
+
+
+_PAGE_TABLES = {
+    "calls": ("calls", "rowid DESC"),
+    "actions": ("actions", "rowid DESC"),
+    "incidents": ("incidents", "rowid DESC"),
+    "room_changes": ("room_changes", "rowid DESC"),
+    "voice_outcomes": ("voice_outcomes", "id ASC"),
+    "voice_sessions": ("voice_sessions", "rowid DESC"),
+}
+
+
+def _read_json_page(
+    table: str, limit: int, offset: int
+) -> tuple[list[dict], int]:
+    """Read a bounded page while retaining the existing array response contract."""
+    if table not in _PAGE_TABLES:
+        raise ValueError("Unsupported paginated table")
+    table_name, ordering = _PAGE_TABLES[table]
+    with get_db_connection() as connection:
+        total = connection.execute(
+            f"SELECT COUNT(*) AS total FROM {table_name}"
+        ).fetchone()["total"]
+        rows = connection.execute(
+            f"SELECT data FROM {table_name} ORDER BY {ordering} LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows], int(total)
+
+
+def _set_pagination_headers(
+    response: Response, total: int, limit: int, offset: int
+) -> None:
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Limit"] = str(limit)
+    response.headers["X-Offset"] = str(offset)
 
 
 def save_room_change(room_change: dict):
@@ -683,31 +830,36 @@ def health():
 
 
 @app.get("/api/calls")
-def get_calls():
-    # Return persisted call attempts newest first.
-    with get_db_connection() as connection:
-        rows = connection.execute(
-            "SELECT data FROM calls ORDER BY rowid DESC"
-        ).fetchall()
-    return [json.loads(row["data"]) for row in rows]
+def get_calls(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = _read_json_page("calls", limit, offset)
+    _set_pagination_headers(response, total, limit, offset)
+    return rows
 
 
 @app.get("/api/voice/outcomes")
-def get_voice_outcomes():
-    with get_db_connection() as connection:
-        rows = connection.execute(
-            "SELECT data FROM voice_outcomes ORDER BY id"
-        ).fetchall()
-    return [json.loads(row["data"]) for row in rows]
+def get_voice_outcomes(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = _read_json_page("voice_outcomes", limit, offset)
+    _set_pagination_headers(response, total, limit, offset)
+    return rows
 
 
 @app.get("/api/voice/sessions")
-def get_voice_sessions():
-    with get_db_connection() as connection:
-        rows = connection.execute(
-            "SELECT data FROM voice_sessions ORDER BY rowid DESC"
-        ).fetchall()
-    return [json.loads(row["data"]) for row in rows]
+def get_voice_sessions(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = _read_json_page("voice_sessions", limit, offset)
+    _set_pagination_headers(response, total, limit, offset)
+    return rows
 
 
 def _find_action_in_db(connection: sqlite3.Connection, action_id: str) -> dict | None:
@@ -726,26 +878,48 @@ def _store_action_in_db(connection: sqlite3.Connection, action: dict) -> None:
 
 
 @app.get("/api/actions")
-def get_actions():
+def get_actions(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
     with get_db_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        total = connection.execute(
+            "SELECT COUNT(*) AS total FROM actions"
+        ).fetchone()["total"]
         rows = connection.execute(
-            "SELECT data FROM actions ORDER BY rowid DESC"
+            "SELECT data FROM actions ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
         ).fetchall()
-        return [
+        page = [
             _recover_action_if_stale(connection, json.loads(row["data"]))
             for row in rows
         ]
+    _set_pagination_headers(response, int(total), limit, offset)
+    return page
 
 
 @app.get("/api/incidents")
-def get_incidents():
-    return get_incident_records()
+def get_incidents(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = _read_json_page("incidents", limit, offset)
+    _set_pagination_headers(response, total, limit, offset)
+    return rows
 
 
 @app.get("/api/room-changes")
-def get_room_changes():
-    return get_room_change_records()
+def get_room_changes(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = _read_json_page("room_changes", limit, offset)
+    _set_pagination_headers(response, total, limit, offset)
+    return rows
 
 
 @app.post("/api/room-changes")
@@ -927,8 +1101,9 @@ def execute_action(
     action_id: str,
     data: ActionExecuteRequest | None = None,
 ):
-    data = data or ActionExecuteRequest()
+    logger.info("Action execution requested", extra={"action_id": action_id})
     to_number = (data.to_number or "").strip()
+    data = data or ActionExecuteRequest()
     participant_name = data.participant_name.strip() or "Participant"
 
     # Real outbound calls are deliberately unavailable through this endpoint.
@@ -992,6 +1167,7 @@ def execute_action(
             })
             _store_action_in_db(connection, action)
 
+    logger.info("Action execution claimed", extra={"action_id": action_id})
     mock_call_record = None
     action_type = action["type"]
     if action_type == "help_incident" and to_number:
@@ -1024,6 +1200,7 @@ def execute_action(
             save_call(mock_call_record)
         except Exception as error:
             failure_message = f"Mock outbound call failed: {error}"
+            logger.exception("Mock outbound call failed", extra={"action_id": action_id})
             _fail_action_execution(action_id, execution_token, failure_message)
             raise HTTPException(status_code=502, detail=failure_message) from error
         outcome = (
@@ -1067,6 +1244,7 @@ def execute_action(
     completed_action = _complete_action_execution(
         action_id, execution_token, execution_record
     )
+    logger.info("Action execution completed", extra={"action_id": action_id})
 
     return {
         "success": True,
@@ -1128,20 +1306,28 @@ def participant_response(data: ParticipantMessage):
 
 
 @app.get("/api/participant-responses")
-def get_participant_responses():
-    return get_voice_outcomes()
+def get_participant_responses(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = _read_json_page("voice_outcomes", limit, offset)
+    _set_pagination_headers(response, total, limit, offset)
+    return rows
 
 
 async def _validate_twilio_webhook(request: Request) -> None:
     """Reject voice callbacks that do not carry a valid Twilio signature."""
     auth_token = os.getenv("TWILIO_AUTH_TOKEN")
     if not auth_token:
+        logger.error("Twilio webhook rejected: TWILIO_AUTH_TOKEN is not configured")
         raise HTTPException(
             status_code=503,
             detail="Twilio webhook validation is not configured.",
         )
     signature = request.headers.get("X-Twilio-Signature")
     if not signature:
+        logger.warning("Twilio webhook rejected: missing signature")
         raise HTTPException(status_code=403, detail="Missing Twilio signature.")
 
     public_base_url = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
@@ -1155,6 +1341,7 @@ async def _validate_twilio_webhook(request: Request) -> None:
     form_data = dict(await request.form())
     validator = RequestValidator(auth_token)
     if not validator.validate(webhook_url, form_data, signature):
+        logger.warning("Twilio webhook rejected: invalid signature")
         raise HTTPException(status_code=403, detail="Invalid Twilio signature.")
 
 
@@ -1163,46 +1350,33 @@ def voice_incoming_get():
     return Response(content=build_voice_greeting(), media_type="application/xml")
 
 
-@app.post("/api/voice/incoming")
-async def voice_incoming(
-    request: Request,
-    CallSid: str = Form(default=""),
-    From: str = Form(default=""),
-):
-    await _validate_twilio_webhook(request)
-    call_record = find_call_by_sid(CallSid)
+def _handle_voice_incoming(call_sid: str, from_number: str) -> str:
+    call_record = find_call_by_sid(call_sid)
     if call_record:
         call_record["status"] = "Connected"
         call_record["connectedAt"] = utc_now()
         call_record["updatedAt"] = utc_now()
         save_call(call_record)
     session = {
-        "call_sid": CallSid,
+        "call_sid": call_sid,
         "participant_name": (call_record or {}).get("name", "Participant"),
         "team": (call_record or {}).get("team", "Not assigned"),
-        "phone_number": From or (call_record or {}).get("phoneNumber"),
+        "phone_number": from_number or (call_record or {}).get("phoneNumber"),
         "stage": "awaiting_initial_response",
         "last_intent": None,
         "eta_minutes": None,
         "updated_at": utc_now(),
     }
-    save_voice_session(CallSid, session)
-    return Response(content=build_voice_greeting(), media_type="application/xml")
+    save_voice_session(call_sid, session)
+    return build_voice_greeting()
 
 
-@app.post("/api/voice/respond")
-async def voice_respond(
-    request: Request,
-    SpeechResult: str = Form(default=""),
-    CallSid: str = Form(default=""),
-):
-    await _validate_twilio_webhook(request)
-    speech_text = (SpeechResult or "").strip()
-
-    session = get_voice_session(CallSid) or {
-        "call_sid": CallSid,
-        "participant_name": (find_call_by_sid(CallSid) or {}).get("name", "Participant"),
-        "team": (find_call_by_sid(CallSid) or {}).get("team", "Not assigned"),
+def _handle_voice_response(speech_text: str, call_sid: str) -> str:
+    call_record = find_call_by_sid(call_sid) or {}
+    session = get_voice_session(call_sid) or {
+        "call_sid": call_sid,
+        "participant_name": call_record.get("name", "Participant"),
+        "team": call_record.get("team", "Not assigned"),
         "stage": "awaiting_initial_response",
         "eta_minutes": None,
     }
@@ -1210,8 +1384,7 @@ async def voice_respond(
     analysis = result["analysis"]
 
     if not speech_text:
-        # Silence on the initial prompt is still an operational outcome. Keep
-        # it visible to organizers instead of returning before persistence.
+        # Silence on the initial prompt is still an operational outcome.
         analysis["needs_review"] = True
         analysis["status"] = "needs_review"
         twiml = (
@@ -1224,7 +1397,7 @@ async def voice_respond(
         twiml = result["twiml"]
     analysis["participant_name"] = session.get("participant_name", "Participant")
     analysis["team"] = session.get("team", "Not assigned")
-    analysis["call_sid"] = CallSid
+    analysis["call_sid"] = call_sid
 
     session["last_intent"] = analysis.get("intent")
     session["last_message"] = speech_text
@@ -1237,9 +1410,9 @@ async def voice_respond(
     else:
         session["stage"] = "response_recorded"
         session["eta_minutes"] = analysis.get("eta_minutes")
-    save_voice_session(CallSid, session)
+    save_voice_session(call_sid, session)
 
-    update_call_from_voice(CallSid, analysis)
+    update_call_from_voice(call_sid, analysis)
     generated_actions = generate_actions(analysis, include_eta_action=False)
     if analysis.get("eta_minutes") is not None and analysis.get("available") is True:
         dispatch_action = create_late_arrival_dispatch(analysis)
@@ -1251,43 +1424,35 @@ async def voice_respond(
         "actions": generated_actions,
         "session_stage": session["stage"],
     })
-    return Response(content=twiml, media_type="application/xml")
+    return twiml
 
 
-@app.post("/api/voice/eta")
-async def voice_eta(
-    request: Request,
-    SpeechResult: str = Form(default=""),
-    CallSid: str = Form(default=""),
-):
-    await _validate_twilio_webhook(request)
-    session = get_voice_session(CallSid)
+def _handle_voice_eta(speech_text: str, call_sid: str) -> str:
+    session = get_voice_session(call_sid)
     if not session:
         session = {
-            "call_sid": CallSid,
+            "call_sid": call_sid,
             "participant_name": "Participant",
             "team": "Not assigned",
             "stage": "awaiting_eta",
         }
 
-    result = process_eta_response(SpeechResult)
+    result = process_eta_response(speech_text)
     analysis = result["analysis"]
     analysis.update({
         "participant_name": session.get("participant_name", "Participant"),
         "team": session.get("team", "Not assigned"),
-        "call_sid": CallSid,
+        "call_sid": call_sid,
         "previous_message": session.get("last_message"),
     })
 
     session["eta_minutes"] = analysis.get("eta_minutes")
-    session["eta_message"] = SpeechResult
+    session["eta_message"] = speech_text
     session["stage"] = "eta_recorded" if analysis.get("eta_minutes") is not None else "eta_needs_review"
     session["updated_at"] = utc_now()
-    save_voice_session(CallSid, session)
+    save_voice_session(call_sid, session)
 
-    update_call_from_voice(CallSid, analysis)
-    # The call-SID updater below is the single source of truth for Twilio ETA
-    # actions. Avoid also creating a generic action in generate_actions().
+    update_call_from_voice(call_sid, analysis)
     generated_actions = generate_actions(analysis, include_eta_action=False)
     if analysis.get("eta_minutes") is not None:
         dispatch_action = create_late_arrival_dispatch(analysis)
@@ -1299,4 +1464,74 @@ async def voice_eta(
         "actions": generated_actions,
         "session_stage": session["stage"],
     })
-    return Response(content=result["twiml"], media_type="application/xml")
+    return result["twiml"]
+
+
+@app.post("/api/voice/incoming")
+async def voice_incoming(
+    request: Request,
+    CallSid: str = Form(default=""),
+    From: str = Form(default=""),
+):
+    call_token = _call_sid_context.set(CallSid or "-")
+    try:
+        await _validate_twilio_webhook(request)
+        logger.info("Accepted Twilio incoming voice webhook")
+        twiml = await anyio.to_thread.run_sync(_handle_voice_incoming, CallSid, From)
+        return Response(content=twiml, media_type="application/xml")
+    except HTTPException as error:
+        logger.warning("Rejected Twilio incoming voice webhook status=%s detail=%s", error.status_code, error.detail)
+        raise
+    except Exception:
+        logger.exception("Twilio incoming voice webhook processing failed")
+        raise
+    finally:
+        _call_sid_context.reset(call_token)
+
+
+@app.post("/api/voice/respond")
+async def voice_respond(
+    request: Request,
+    SpeechResult: str = Form(default=""),
+    CallSid: str = Form(default=""),
+):
+    call_token = _call_sid_context.set(CallSid or "-")
+    try:
+        await _validate_twilio_webhook(request)
+        logger.info("Accepted Twilio participant-response webhook")
+        twiml = await anyio.to_thread.run_sync(
+            _handle_voice_response, (SpeechResult or "").strip(), CallSid
+        )
+        return Response(content=twiml, media_type="application/xml")
+    except HTTPException as error:
+        logger.warning("Rejected Twilio participant-response webhook status=%s detail=%s", error.status_code, error.detail)
+        raise
+    except Exception:
+        logger.exception("Twilio participant-response webhook processing failed")
+        raise
+    finally:
+        _call_sid_context.reset(call_token)
+
+
+@app.post("/api/voice/eta")
+async def voice_eta(
+    request: Request,
+    SpeechResult: str = Form(default=""),
+    CallSid: str = Form(default=""),
+):
+    call_token = _call_sid_context.set(CallSid or "-")
+    try:
+        await _validate_twilio_webhook(request)
+        logger.info("Accepted Twilio ETA webhook")
+        twiml = await anyio.to_thread.run_sync(
+            _handle_voice_eta, SpeechResult or "", CallSid
+        )
+        return Response(content=twiml, media_type="application/xml")
+    except HTTPException as error:
+        logger.warning("Rejected Twilio ETA webhook status=%s detail=%s", error.status_code, error.detail)
+        raise
+    except Exception:
+        logger.exception("Twilio ETA webhook processing failed")
+        raise
+    finally:
+        _call_sid_context.reset(call_token)
