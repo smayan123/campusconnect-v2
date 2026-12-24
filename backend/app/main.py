@@ -1101,9 +1101,9 @@ def execute_action(
     action_id: str,
     data: ActionExecuteRequest | None = None,
 ):
+    data = data or ActionExecuteRequest()
     logger.info("Action execution requested", extra={"action_id": action_id})
     to_number = (data.to_number or "").strip()
-    data = data or ActionExecuteRequest()
     participant_name = data.participant_name.strip() or "Participant"
 
     # Real outbound calls are deliberately unavailable through this endpoint.
