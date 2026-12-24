@@ -12,6 +12,14 @@ This document describes the Event Intelligence routes currently implemented by t
 - State is persisted in SQLite.
 - The event demo uses synthetic participant and team records.
 
+## Pagination and rate limiting
+
+List endpoints accept `limit` (default 50, minimum 1, maximum 200) and `offset` (default 0, minimum 0). The JSON response remains an array for frontend compatibility. Each paginated response includes `X-Total-Count`, `X-Limit`, and `X-Offset` headers. This applies to `/api/event/teams`, `/api/event/incidents`, `/api/event/dispatches`, `/api/event/room-changes`, and the core `/api/calls`, `/api/actions`, `/api/incidents`, `/api/room-changes`, `/api/voice/outcomes`, `/api/voice/sessions`, and `/api/participant-responses` lists.
+
+Event Intelligence routes are rate-limited by client IP. Defaults are 120 requests per 60-second window per application worker. Excess requests receive HTTP 429 and `Retry-After`. The limiter is process-local; use a shared limiter or gateway for multi-worker production deployments.
+
+Every response includes `X-Request-ID`. Voice and action execution logs include workflow identifiers for troubleshooting.
+
 ## Authentication
 
 Every route under /api/event, including GET routes, requires this header:
