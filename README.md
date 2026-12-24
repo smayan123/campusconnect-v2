@@ -14,7 +14,10 @@ The current repository contains a working MVP built around synthetic event data.
 - Idempotent dispatch creation with race-safe SQLite transactions.
 - Automatic expiry for unattended queued dispatches (15-minute default) and ETA dispatches (reported ETA plus a 5-minute grace period). Help and clarification states remain open for organizer attention.
 - Room-change fan-out with per-team acknowledgements and organizer-token protection.
-- Twilio webhook signature validation for inbound voice callbacks.
+- Twilio webhook signature validation for inbound voice callbacks; synchronous SQLite/business work in voice callbacks is offloaded from the event loop.
+- Request-ID, Call-SID, and action-ID application logs for diagnosing webhook and action execution paths.
+- Bounded pagination on list endpoints (default 50, maximum 200 per request) with total-count headers.
+- Per-client Event API rate limiting (default 120 requests per 60-second window per worker).
 - Mock action execution. Event dispatch endpoints do not send calls or SMS.
 
 ## Technology
