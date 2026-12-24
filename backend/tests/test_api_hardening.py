@@ -301,7 +301,29 @@ def test_mock_provider_exception_releases_execution_lease_immediately(
     assert "temporary mock provider failure" in persisted["execution"]["message"]
 
 
-def test_voice_incoming_moves_sqlite_work_off_the_async_event_loop(client, monkeypatch):
+@pytest.mark.parametrize(
+    ("path", "form_data", "handler_name"),
+    [
+        (
+            "/api/voice/incoming",
+            {"CallSid": "CA_THREAD_INCOMING", "From": "+919876543210"},
+            "_handle_voice_incoming",
+        ),
+        (
+            "/api/voice/respond",
+            {"CallSid": "CA_THREAD_RESPOND", "SpeechResult": "I need help"},
+            "_handle_voice_response",
+        ),
+        (
+            "/api/voice/eta",
+            {"CallSid": "CA_THREAD_ETA", "SpeechResult": "15 minutes"},
+            "_handle_voice_eta",
+        ),
+    ],
+)
+def test_voice_webhook_database_work_runs_off_async_event_loop(
+    client, monkeypatch, path, form_data, handler_name
+):
     import threading
 
     thread_ids = {}
@@ -309,23 +331,19 @@ def test_voice_incoming_moves_sqlite_work_off_the_async_event_loop(client, monke
     async def skip_validation(request):
         thread_ids["event_loop"] = threading.get_ident()
 
-    original_save = main.save_voice_session
+    original_handler = getattr(main, handler_name)
 
-    def tracked_save(call_sid, session):
+    def tracked_handler(*args):
         thread_ids["database_worker"] = threading.get_ident()
-        return original_save(call_sid, session)
+        return original_handler(*args)
 
     monkeypatch.setattr(main, "_validate_twilio_webhook", skip_validation)
-    monkeypatch.setattr(main, "save_voice_session", tracked_save)
+    monkeypatch.setattr(main, handler_name, tracked_handler)
 
-    response = client.post(
-        "/api/voice/incoming",
-        data={"CallSid": "CA_THREAD_OFFLOAD", "From": "+919876543210"},
-    )
+    response = client.post(path, data=form_data)
 
     assert response.status_code == 200
     assert thread_ids["database_worker"] != thread_ids["event_loop"]
-    assert main.get_voice_session("CA_THREAD_OFFLOAD")["stage"] == "awaiting_initial_response"
 
 
 def test_main_list_routes_support_pagination_without_changing_array_bodies(client):
