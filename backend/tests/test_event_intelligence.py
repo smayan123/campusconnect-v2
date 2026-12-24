@@ -547,7 +547,13 @@ def test_stale_eta_dispatch_expires_after_eta_and_grace_period(
 
     stale = event.get_row("event_dispatches", dispatch["id"])
     assert stale["status"] == "eta_received"
-    stale["updated_at"] = "2000-01-01T00:00:00+00:00"
+    # Simulate a pre-eta_received_at record with later unrelated activity.
+    stale.pop("eta_received_at", None)
+    stale["updated_at"] = event.now()
+    for entry in reversed(stale["timeline"]):
+        if entry.get("event") == "participant_response" and entry.get("eta_minutes"):
+            entry["at"] = "2000-01-01T00:00:00+00:00"
+            break
     event.put("event_dispatches", dispatch["id"], stale)
 
     result = event.dispatch_incident(incident["id"])
