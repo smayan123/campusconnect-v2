@@ -299,9 +299,19 @@ def _dispatch_expiry_at(dispatch: dict[str, Any]) -> datetime | None:
         started_at = _parse_timestamp(dispatch.get("created_at"))
         ttl_seconds = _positive_env_int("EVENT_DISPATCH_QUEUE_TTL_SECONDS", 900)
     elif status == "eta_received":
-        started_at = _parse_timestamp(
-            dispatch.get("eta_received_at") or dispatch.get("updated_at")
-        )
+        eta_timestamp = dispatch.get("eta_received_at")
+        if not eta_timestamp:
+            # Older records may predate eta_received_at. Recover the original
+            # participant response time rather than using later follow-up activity.
+            for entry in reversed(dispatch.get("timeline", [])):
+                if (
+                    entry.get("event") == "participant_response"
+                    and isinstance(entry.get("eta_minutes"), int)
+                    and entry["eta_minutes"] > 0
+                ):
+                    eta_timestamp = entry.get("at")
+                    break
+        started_at = _parse_timestamp(eta_timestamp or dispatch.get("updated_at"))
         eta_minutes = dispatch.get("eta_minutes")
         if not isinstance(eta_minutes, int) or eta_minutes <= 0:
             return None
