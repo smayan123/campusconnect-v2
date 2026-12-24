@@ -57,7 +57,9 @@ Set `TWILIO_AUTH_TOKEN` and `PUBLIC_BASE_URL` before configuring Twilio voice ca
 The POST endpoints `/api/voice/incoming`, `/api/voice/respond`, and
 `/api/voice/eta` validate the `X-Twilio-Signature` header against the public
 webhook URL and form fields. Requests fail closed when the auth token is missing
-or the signature is invalid. `TWILIO_FROM_NUMBER` is the documented sender
+or the signature is invalid. **This validation is required even in mock-call
+mode; mock mode does not bypass inbound webhook signature checks.**
+`TWILIO_FROM_NUMBER` is the documented sender
 variable; `TWILIO_PHONE_NUMBER` remains supported as a compatibility alias.
 The outbound voice URL defaults to `PUBLIC_BASE_URL/api/voice/incoming`;
 `TWILIO_VOICE_URL` can override it.
