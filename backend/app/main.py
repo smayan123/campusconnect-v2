@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -841,8 +841,8 @@ def health():
 @app.get("/api/calls")
 def get_calls(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     rows, total = _read_json_page("calls", limit, offset)
     _set_pagination_headers(response, total, limit, offset)
@@ -852,8 +852,8 @@ def get_calls(
 @app.get("/api/voice/outcomes")
 def get_voice_outcomes(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     rows, total = _read_json_page("voice_outcomes", limit, offset)
     _set_pagination_headers(response, total, limit, offset)
@@ -863,8 +863,8 @@ def get_voice_outcomes(
 @app.get("/api/voice/sessions")
 def get_voice_sessions(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     rows, total = _read_json_page("voice_sessions", limit, offset)
     _set_pagination_headers(response, total, limit, offset)
@@ -889,8 +889,8 @@ def _store_action_in_db(connection: sqlite3.Connection, action: dict) -> None:
 @app.get("/api/actions")
 def get_actions(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     with get_db_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -912,8 +912,8 @@ def get_actions(
 @app.get("/api/incidents")
 def get_incidents(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     rows, total = _read_json_page("incidents", limit, offset)
     _set_pagination_headers(response, total, limit, offset)
@@ -923,8 +923,8 @@ def get_incidents(
 @app.get("/api/room-changes")
 def get_room_changes(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     rows, total = _read_json_page("room_changes", limit, offset)
     _set_pagination_headers(response, total, limit, offset)
@@ -1317,8 +1317,8 @@ def participant_response(data: ParticipantMessage):
 @app.get("/api/participant-responses")
 def get_participant_responses(
     response: Response = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
     rows, total = _read_json_page("voice_outcomes", limit, offset)
     _set_pagination_headers(response, total, limit, offset)
