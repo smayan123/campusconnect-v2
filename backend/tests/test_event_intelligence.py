@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -164,7 +165,53 @@ def test_action_execution_is_claimed_once_under_concurrency(isolated_database):
     assert outcomes.count(409) == 1
     persisted = event.get_row("actions", action["id"])
     assert persisted["status"] == "Completed"
+    assert persisted["status_history"][-1]["status"] == "Completed"
     assert len(persisted["execution_history"]) == 1
+
+
+
+def test_empty_initial_voice_response_is_persisted_for_organizer_review(isolated_database, monkeypatch):
+    async def skip_webhook_validation(_request):
+        return None
+
+    monkeypatch.setattr(main, "_validate_twilio_webhook", skip_webhook_validation)
+    call_sid = "CA_EMPTY_INITIAL_RESPONSE"
+    main.save_voice_session(call_sid, {
+        "call_sid": call_sid,
+        "participant_name": "Asha",
+        "team": "Team 12",
+        "stage": "awaiting_initial_response",
+        "eta_minutes": None,
+    })
+
+    response = asyncio.run(
+        main.voice_respond(None, SpeechResult="   ", CallSid=call_sid)
+    )
+
+    assert response.status_code == 200
+    assert "could not understand" in response.body.decode().lower()
+
+    outcome = main.get_voice_outcomes()[-1]
+    assert outcome["stage"] == "initial_response"
+    assert outcome["intent"] == "unknown"
+    assert outcome["needs_review"] is True
+    assert outcome["status"] == "needs_review"
+    assert outcome["session_stage"] == "response_needs_review"
+    assert outcome["participant_name"] == "Asha"
+    assert outcome["team"] == "Team 12"
+
+    saved_session = main.get_voice_session(call_sid)
+    assert saved_session["stage"] == "response_needs_review"
+    assert saved_session["last_intent"] == "unknown"
+    assert saved_session["last_message"] == ""
+
+    review_actions = [
+        action for action in main.get_actions()
+        if action.get("type") == "organizer_review"
+    ]
+    assert len(review_actions) == 1
+    assert outcome["actions"][0]["id"] == review_actions[0]["id"]
+    assert len(main.get_incident_records()) == 1
 
 
 def test_get_action_reads_database_without_process_local_cache(isolated_database):
