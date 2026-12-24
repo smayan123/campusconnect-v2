@@ -120,8 +120,12 @@ def _read_page(
 
 
 def _set_page_headers(
-    response: Response, total: int, limit: int, offset: int
+    response: Response | None, total: int, limit: int, offset: int
 ) -> None:
+    # HTTP requests receive pagination metadata; direct service/test calls
+    # may omit FastAPI's injected Response object.
+    if response is None:
+        return
     response.headers["X-Total-Count"] = str(total)
     response.headers["X-Limit"] = str(limit)
     response.headers["X-Offset"] = str(offset)
@@ -392,7 +396,7 @@ def seed_demo() -> dict[str, Any]:
 
 @router.get("/api/event/teams")
 def list_teams(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
@@ -403,7 +407,7 @@ def list_teams(
 
 @router.get("/api/event/incidents")
 def list_incidents(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
@@ -530,7 +534,7 @@ def dispatch_incident(incident_id: str) -> dict[str, Any]:
 
 @router.get("/api/event/dispatches")
 def list_dispatches(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
@@ -701,7 +705,7 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
 
 @router.get("/api/event/room-changes")
 def list_room_changes(
-    response: Response,
+    response: Response = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
