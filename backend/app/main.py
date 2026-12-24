@@ -22,7 +22,9 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import MOCK_CALLS, start_outbound_call
-from app.event_intelligence import router as event_intelligence_router
+from app import event_intelligence
+
+event_intelligence_router = event_intelligence.router
 
 
 print("CAMPUSCONNECT MAIN.PY LOADED")
@@ -505,8 +507,12 @@ def next_room_change_id():
     return f"ROOM-{highest_number + 1:03d}"
 
 
-# Load previously saved records whenever the API starts.
-initialize_database()
+# Initialize both SQLite schemas when the ASGI application starts, not when
+# importing modules for tests, scripts, or tooling.
+@app.on_event("startup")
+def initialize_application_databases():
+    initialize_database()
+    event_intelligence.init_db()
 
 
 ALLOWED_TRANSITIONS = {
