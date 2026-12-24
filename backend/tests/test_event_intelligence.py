@@ -612,3 +612,27 @@ def test_event_intelligence_http_routes_fail_closed_without_server_token(
     with TestClient(main.app) as client:
         response = client.get("/api/event/teams")
     assert response.status_code == 503
+
+
+def test_followup_activity_does_not_extend_eta_dispatch_expiry(
+    isolated_database, monkeypatch
+):
+    monkeypatch.setenv("EVENT_DISPATCH_ETA_GRACE_SECONDS", "30")
+    incident, dispatch = _create_team12_incident()
+    event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="I will arrive in 1 minute", eta="1 minute"),
+    )
+    saved = event.get_row("event_dispatches", dispatch["id"])
+    assert saved["eta_received_at"] == saved["updated_at"]
+    saved["eta_received_at"] = "2000-01-01T00:00:00+00:00"
+    event.put("event_dispatches", dispatch["id"], saved)
+
+    event.create_lead_followup(dispatch["id"])
+    after_followup = event.get_row("event_dispatches", dispatch["id"])
+    assert after_followup["updated_at"] != after_followup["eta_received_at"]
+
+    result = event.dispatch_incident(incident["id"])
+    expired = event.get_row("event_dispatches", dispatch["id"])
+    assert result["dispatch_reused"] is False
+    assert expired["status"] == "expired"
