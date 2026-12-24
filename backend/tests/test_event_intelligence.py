@@ -110,15 +110,21 @@ def test_concurrent_dispatch_responses_do_not_lose_updates(isolated_database):
     assert len(saved["timeline"]) == 25
 
 
-def test_arrived_dispatch_cannot_be_overwritten_by_another_dispatch(isolated_database):
+def test_repeated_dispatch_reuses_arrived_dispatch_without_reopening(isolated_database):
     incident, first = _create_team12_incident()
-    second = event.dispatch_incident(incident["id"])["dispatch"]
+    retry = event.dispatch_incident(incident["id"])["dispatch"]
+
+    assert retry["id"] == first["id"]
+    assert len([
+        item for item in event.all_rows("event_dispatches")
+        if item["incident_id"] == incident["id"]
+    ]) == 1
 
     event.record_dispatch_response(
         first["id"], event.DispatchResponse(message="Here", arrived=True)
     )
     result = event.record_dispatch_response(
-        second["id"], event.DispatchResponse(message="Not sure when", eta=None)
+        retry["id"], event.DispatchResponse(message="Not sure when", eta=None)
     )
 
     assert result["incident"]["status"] == "arrived"
@@ -411,3 +417,99 @@ def test_twilio_eta_action_is_idempotent_across_workers(isolated_database, monke
     ]
     assert len(persisted) == 1
     assert persisted[0]["eta_minutes"] in range(10, 34)
+
+
+def test_concurrent_dispatch_retries_create_only_one_dispatch(isolated_database):
+    event.seed_demo()
+    incident = event.create_incident(event.IncidentCreate(
+        team_id="TEAM-12",
+        participant_id="P12-B",
+        description="Participant missing at check-in",
+        priority=1,
+    ))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda _: event.dispatch_incident(incident["id"])["dispatch"]["id"],
+            range(16),
+        ))
+
+    assert len(set(results)) == 1
+    stored = [
+        item for item in event.all_rows("event_dispatches")
+        if item["incident_id"] == incident["id"]
+    ]
+    assert len(stored) == 1
+
+
+def test_unresolved_help_is_not_masked_by_legacy_arrived_dispatch(isolated_database):
+    incident, dispatch = _create_team12_incident()
+    event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="I need help", needs_help=True),
+    )
+
+    # Simulate a duplicate record created by an older version of the endpoint.
+    legacy_duplicate = {
+        **dispatch,
+        "id": "DSP-LEGACY-ARRIVED",
+        "status": "queued",
+        "attempts": 0,
+        "timeline": [{"event": "dispatch_queued", "at": event.now()}],
+    }
+    event.put("event_dispatches", legacy_duplicate["id"], legacy_duplicate)
+
+    result = event.record_dispatch_response(
+        legacy_duplicate["id"],
+        event.DispatchResponse(message="I have arrived", arrived=True),
+    )
+
+    assert result["dispatch"]["status"] == "arrived"
+    assert result["incident"]["status"] == "needs_help"
+
+
+def test_importing_event_module_does_not_create_database_file(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    database_path = tmp_path / "import-only.db"
+    env = os.environ.copy()
+    env["CAMPUSCONNECT_DB_PATH"] = str(database_path)
+    backend_directory = Path(__file__).resolve().parents[1]
+    script = (
+        "import os; from pathlib import Path; import app.event_intelligence; "
+        "assert not Path(os.environ['CAMPUSCONNECT_DB_PATH']).exists()"
+    )
+
+    subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=backend_directory,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_application_startup_initializes_both_database_schemas(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    database_path = tmp_path / "startup.db"
+    monkeypatch.setattr(event, "DB_PATH", database_path)
+    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+
+    with TestClient(main.app):
+        assert database_path.exists()
+
+    # Both schemas are available after startup without module-import side effects.
+    assert event.get_row("event_teams", "not-seeded") is None
+    with main.get_db_connection() as connection:
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+    assert {"event_teams", "event_incidents", "event_dispatches", "calls", "actions"} <= tables
