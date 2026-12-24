@@ -50,6 +50,16 @@ If the backend token is unset, Event Intelligence routes fail closed with HTTP 5
 
 These rules are evaluated when dispatch is retried; there is no independent background expiry worker.
 
+## Voice webhook concurrency and application logs
+
+The POST voice routes remain async so FastAPI can parse form data and validate Twilio signatures. Their synchronous voice processing and SQLite reads/writes are dispatched through AnyIO worker threads; they do not execute blocking SQLite work on the event loop. Request logs carry an X-Request-ID, and voice/action execution logs include CallSid or action ID context. SQLite rollback failures and transaction errors are logged with stack traces. Set LOG_LEVEL to DEBUG, INFO, WARNING, or ERROR (default INFO).
+
+## Pagination and Event API rate limit
+
+All list endpoints accept `limit` (default 50, range 1–200) and `offset` (default 0, non-negative). They retain their existing JSON-array response shape and expose `X-Total-Count`, `X-Limit`, and `X-Offset` response headers. The dashboard can request the first 50 records by default; clients needing older records can increment offset.
+
+The `/api/event/*` endpoints are rate-limited by client IP. Defaults are `EVENT_API_RATE_LIMIT_PER_MINUTE=120` and `EVENT_API_RATE_WINDOW_SECONDS=60`. A limited request returns HTTP 429 with `Retry-After`. The limiter is in-memory and per application worker. That is suitable as a hackathon safeguard; production multi-worker deployments should use a shared store such as Redis or an API gateway.
+
 ## Twilio webhook configuration
 
 Set TWILIO_AUTH_TOKEN and PUBLIC_BASE_URL before configuring Twilio voice callbacks. The POST endpoints /api/voice/incoming, /api/voice/respond, and /api/voice/eta validate the X-Twilio-Signature header against the public webhook URL and form fields. Requests fail closed when the auth token is missing or the signature is invalid. **This validation is required even in mock-call mode; mock mode does not bypass inbound webhook signature checks.**
