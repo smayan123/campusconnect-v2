@@ -513,3 +513,102 @@ def test_application_startup_initializes_both_database_schemas(tmp_path, monkeyp
             ).fetchall()
         }
     assert {"event_teams", "event_incidents", "event_dispatches", "calls", "actions"} <= tables
+
+
+
+def test_stale_queued_dispatch_expires_and_retry_creates_fresh_dispatch(
+    isolated_database, monkeypatch
+):
+    monkeypatch.setenv("EVENT_DISPATCH_QUEUE_TTL_SECONDS", "60")
+    incident, dispatch = _create_team12_incident()
+
+    stale = {**dispatch, "created_at": "2000-01-01T00:00:00+00:00"}
+    event.put("event_dispatches", stale["id"], stale)
+
+    result = event.dispatch_incident(incident["id"])
+    expired = event.get_row("event_dispatches", dispatch["id"])
+
+    assert result["dispatch_reused"] is False
+    assert result["dispatch"]["id"] != dispatch["id"]
+    assert expired["status"] == "expired"
+    assert expired["timeline"][-1]["event"] == "dispatch_expired"
+    assert event.get_row("event_incidents", incident["id"])["status"] == "contact_pending"
+
+
+def test_stale_eta_dispatch_expires_after_eta_and_grace_period(
+    isolated_database, monkeypatch
+):
+    monkeypatch.setenv("EVENT_DISPATCH_ETA_GRACE_SECONDS", "30")
+    incident, dispatch = _create_team12_incident()
+    event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="I will arrive in 1 minute", eta="1 minute"),
+    )
+
+    stale = event.get_row("event_dispatches", dispatch["id"])
+    assert stale["status"] == "eta_received"
+    stale["updated_at"] = "2000-01-01T00:00:00+00:00"
+    event.put("event_dispatches", dispatch["id"], stale)
+
+    result = event.dispatch_incident(incident["id"])
+    expired = event.get_row("event_dispatches", dispatch["id"])
+
+    assert result["dispatch_reused"] is False
+    assert result["dispatch"]["id"] != dispatch["id"]
+    assert expired["status"] == "expired"
+    assert expired["timeline"][-1]["previous_status"] == "eta_received"
+
+
+def test_needs_help_dispatch_does_not_expire_automatically(isolated_database):
+    incident, dispatch = _create_team12_incident()
+    event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="I need help", needs_help=True),
+    )
+    stale = event.get_row("event_dispatches", dispatch["id"])
+    stale["updated_at"] = "2000-01-01T00:00:00+00:00"
+    event.put("event_dispatches", dispatch["id"], stale)
+
+    result = event.dispatch_incident(incident["id"])
+
+    assert result["dispatch_reused"] is True
+    assert result["dispatch"]["id"] == dispatch["id"]
+    assert event.get_row("event_dispatches", dispatch["id"])["status"] == "needs_help"
+
+
+def test_event_intelligence_http_routes_require_organizer_token(
+    isolated_database, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "event-test-secret")
+    with TestClient(main.app) as client:
+        assert client.get("/api/event/teams").status_code == 401
+        assert client.get(
+            "/api/event/teams",
+            headers={"X-Organizer-Token": "wrong-secret"},
+        ).status_code == 401
+
+        response = client.get(
+            "/api/event/teams",
+            headers={"X-Organizer-Token": "event-test-secret"},
+        )
+        assert response.status_code == 200
+        assert response.json() == []
+
+        summary = client.get(
+            "/api/event/summary",
+            headers={"X-Organizer-Token": "event-test-secret"},
+        )
+        assert summary.status_code == 200
+
+
+def test_event_intelligence_http_routes_fail_closed_without_server_token(
+    isolated_database, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.delenv("CAMPUSCONNECT_ORGANIZER_TOKEN", raising=False)
+    with TestClient(main.app) as client:
+        response = client.get("/api/event/teams")
+    assert response.status_code == 503
