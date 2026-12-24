@@ -642,3 +642,41 @@ def test_followup_activity_does_not_extend_eta_dispatch_expiry(
     expired = event.get_row("event_dispatches", dispatch["id"])
     assert result["dispatch_reused"] is False
     assert expired["status"] == "expired"
+
+
+def test_event_intelligence_lists_are_paginated_and_keep_array_responses(
+    isolated_database, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "pagination-secret")
+    event.seed_demo()
+    for index in range(2):
+        incident = event.create_incident(event.IncidentCreate(
+            team_id="TEAM-12",
+            participant_id="P12-B",
+            description=f"Participant missing at check-in {index}",
+            priority=1,
+        ))
+        event.dispatch_incident(incident["id"])
+        event.create_room_change(event.RoomChangeCreate(
+            old_room="A-204",
+            new_room=f"C-{301 + index}",
+            affected_team_ids=[],
+        ))
+
+    headers = {"X-Organizer-Token": "pagination-secret"}
+    with TestClient(main.app) as client:
+        for endpoint in (
+            "/api/event/teams",
+            "/api/event/incidents",
+            "/api/event/dispatches",
+            "/api/event/room-changes",
+        ):
+            response = client.get(f"{endpoint}?limit=1&offset=1", headers=headers)
+            assert response.status_code == 200
+            assert isinstance(response.json(), list)
+            assert len(response.json()) == 1
+            assert response.headers["X-Total-Count"] in {"2", "3"}
+            assert response.headers["X-Limit"] == "1"
+            assert response.headers["X-Offset"] == "1"
