@@ -344,8 +344,8 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
   }
 
   return (
-    <div className="event-console space-y-5">
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-900 p-5">
+    <div className="event-console">
+      <details className="workspace-settings"><summary>Workspace access &amp; demo setup</summary><section className="flex flex-wrap items-center justify-between gap-3 p-5">
         <div className="min-w-64 flex-1">
           <h3 className="text-lg font-semibold">Event workspace</h3>
           <p className="mt-1 text-sm text-slate-400">
@@ -374,7 +374,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
             {saving ? 'Working…' : 'Seed synthetic demo'}
           </button>
         </div>
-      </section>
+      </section></details>
 
       {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-300">{notice}</p>}
@@ -393,7 +393,8 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         ))}
       </section>
 
-      <section className="rounded-lg border border-slate-800 bg-slate-900 p-5">
+      <div className="operations-grid">
+      <section className="allocation-panel rounded-lg border border-slate-800 bg-slate-900 p-5">
         <h3 className="mb-3 text-lg font-semibold">Room allocation</h3>
         {teams.length === 0 ? <p className="text-sm text-slate-500">No teams loaded.</p> : (
           <div className="overflow-x-auto">
@@ -405,8 +406,8 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         )}
       </section>
 
-      <section className="incident-workspace rounded-lg border border-slate-800 bg-slate-900 p-5">
-        <div className="mb-4">
+      <section className="queue-panel incident-workspace rounded-lg border border-slate-800 bg-slate-900 p-5">
+        <div className="queue-heading mb-4">
           <h3 className="text-lg font-semibold">Incident queue</h3>
           <p className="mt-1 text-sm text-slate-400">
             Review incidents and dispatches, or create a new incident below.
@@ -417,7 +418,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
             No demo teams found. Use “Seed synthetic demo” to load the sample event first.
           </p>
         ) : (
-          <form onSubmit={createIncident} className="grid gap-3 md:grid-cols-2">
+          <details className="create-incident"><summary>+ Create incident</summary><form onSubmit={createIncident} className="grid gap-3 md:grid-cols-2">
             <label className="text-sm text-slate-300">
               Team
               <select className={fieldClass} value={teamId} onChange={(event) => setTeamId(event.target.value)}>
@@ -452,7 +453,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
                 {saving ? 'Saving…' : 'Create incident'}
               </button>
             </div>
-          </form>
+          </form></details>
         )}
 
         <div className="mt-5 space-y-3">
@@ -515,6 +516,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         </div>
       </section>
 
+      </div>
       <section className="rounded-lg border border-slate-800 bg-slate-900 p-5">
         <div className="mb-4">
           <h3 className="text-lg font-semibold">Room changes</h3>
