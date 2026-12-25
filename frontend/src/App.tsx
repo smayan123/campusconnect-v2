@@ -111,6 +111,7 @@ function App() {
   const [actionUpdateError, setActionUpdateError] = useState('')
   const [actionExecutingId, setActionExecutingId] = useState<string | null>(null)
   const [actionExecutionError, setActionExecutionError] = useState('')
+  const [realCallConfirmations, setRealCallConfirmations] = useState<Record<string, boolean>>({})
   const [actionPhoneNumbers, setActionPhoneNumbers] = useState<Record<string, string>>({})
   const [actionParticipantNames, setActionParticipantNames] = useState<Record<string, string>>({})
 
@@ -322,7 +323,7 @@ function App() {
         ? {
             to_number: toNumber,
             participant_name: participant || 'CampusConnect Participant',
-            confirm_real_call: false,
+            confirm_real_call: !!realCallConfirmations[action.id],
           }
         : { confirm_real_call: false }
 
@@ -1651,6 +1652,13 @@ function App() {
                             </label>
                           </div>
                         )}
+                        {action.type === 'help_incident' && (
+                          <label className="flex items-center gap-2 text-sm text-amber-300">
+                            <input type="checkbox" checked={!!realCallConfirmations[action.id]}
+                              onChange={(event) => setRealCallConfirmations(previous => ({ ...previous, [action.id]: event.target.checked }))} />
+                            Allow a real call to this number if Twilio is enabled
+                          </label>
+                        )}
                         <button
                           type="button"
                           disabled={actionExecutingId === action.id}
@@ -1660,12 +1668,12 @@ function App() {
                           {actionExecutingId === action.id
                             ? 'Executing...'
                             : action.type === 'help_incident'
-                            ? 'Start mock outbound call'
+                            ? 'Start outbound call'
                             : 'Execute simulation'}
                         </button>
                         {action.type === 'help_incident' && (
                           <p className="text-xs text-amber-300">
-                            Mock mode only: this sends the number to the backend simulator. It does not dial the participant.
+                            Mock mode simulates the call. Real calls require confirmation and configured Twilio.
                           </p>
                         )}
                       </div>
