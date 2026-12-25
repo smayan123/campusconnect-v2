@@ -514,20 +514,20 @@ function App() {
   )
 
   const cardClass =
-    'rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-sm'
+    'rounded-lg border border-slate-800 bg-slate-900 p-5'
 
   const buttonClass =
-    'rounded-lg bg-cyan-500 px-4 py-2 font-medium text-slate-950 hover:bg-cyan-400'
+    'rounded-md bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400'
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 md:flex">
       <aside className="flex w-full flex-col border-r border-slate-800 bg-slate-900 p-5 md:min-h-screen md:w-64">
-        <div className="mb-10">
-          <h1 className="text-2xl font-bold text-cyan-400">
+        <div className="mb-8">
+          <h1 className="text-xl font-semibold text-slate-100">
             CampusConnect
           </h1>
-          <p className="mt-1 text-xs tracking-widest text-slate-400">
-            AUTONOMOUS EVENT OPERATIONS
+          <p className="mt-1 text-xs text-slate-400">
+            Organizer console
           </p>
         </div>
 
@@ -536,9 +536,9 @@ function App() {
             <button
               key={page}
               onClick={() => setActivePage(page)}
-              className={`rounded-lg px-4 py-3 text-left transition ${
+              className={`rounded-md px-3 py-2.5 text-left text-sm font-medium transition-colors ${
                 activePage === page
-                  ? 'bg-cyan-500/15 text-cyan-300'
+                  ? 'bg-slate-800 text-cyan-300'
                   : 'text-slate-400 hover:bg-slate-800 hover:text-white'
               }`}
             >
@@ -548,7 +548,7 @@ function App() {
         </nav>
 
         <div className="mt-auto hidden pt-10 text-xs text-slate-500 md:block">
-          CampusConnect v2 · Demo
+          CampusConnect · v2
         </div>
       </aside>
 
@@ -556,11 +556,11 @@ function App() {
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-sm text-slate-400">Event operations</p>
-            <h2 className="mt-1 text-3xl font-bold">{activePage}</h2>
+            <h2 className="mt-1 text-2xl font-semibold">{activePage}</h2>
           </div>
 
-          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-400">
-            System online · Demo
+          <span className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300">
+            Demo workspace
           </span>
         </header>
 
@@ -594,7 +594,7 @@ function App() {
               ].map(([label, value]) => (
                 <div className={cardClass} key={label}>
                   <p className="text-sm text-slate-400">{label}</p>
-                  <p className="mt-3 text-3xl font-bold text-cyan-300">
+                  <p className="mt-2 text-3xl font-semibold text-slate-100">
                     {value}
                   </p>
                 </div>
