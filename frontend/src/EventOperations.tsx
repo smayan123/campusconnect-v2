@@ -92,7 +92,10 @@ const buttonClass =
 const fieldClass =
   'mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-white outline-none focus:border-cyan-400'
 
-function EventOperations() {
+function EventOperations({ organizerToken, setOrganizerToken }: {
+  organizerToken: string
+  setOrganizerToken: (value: string) => void
+}) {
   const [teams, setTeams] = useState<Team[]>([])
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [dispatches, setDispatches] = useState<Dispatch[]>([])
@@ -113,7 +116,6 @@ function EventOperations() {
   const [newRoom, setNewRoom] = useState('C-301')
   const [allTeams, setAllTeams] = useState(true)
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([])
-  const [organizerToken, setOrganizerToken] = useState('')
 
   const eventRequest = useCallback(
     <T,>(path: string, init?: RequestInit) =>
@@ -361,7 +363,7 @@ function EventOperations() {
               className={fieldClass}
             />
             <span className="mt-1 block text-xs text-slate-500">
-              Required for all Event Intelligence reads and writes. The token stays in page memory only.
+              Required for all Event Intelligence reads and writes. The token stays in dashboard memory until you refresh or close it.
             </span>
           </label>
         </div>
