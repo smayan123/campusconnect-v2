@@ -1,1 +1,28 @@
 @import "tailwindcss";
+
+/* Control desk palette: neutral blue-grey surfaces and a restrained teal accent. */
+@theme {
+  --color-slate-950: #151c22;
+  --color-slate-900: #1d262e;
+  --color-slate-800: #303c46;
+  --color-slate-700: #43515d;
+  --color-slate-500: #94a2ae;
+  --color-slate-400: #aab6c0;
+  --color-slate-300: #cbd4db;
+  --color-cyan-500: #78c6b5;
+  --color-cyan-400: #91d4c5;
+  --color-cyan-300: #a6dace;
+}
+
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-synthesis: none;
+  color-scheme: dark;
+  font-variant-numeric: tabular-nums;
+}
+body { margin: 0; min-width: 320px; }
+button, select { cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid #91d4c5;
+  outline-offset: 2px;
+}
