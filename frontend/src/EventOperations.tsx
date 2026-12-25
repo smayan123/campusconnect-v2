@@ -394,10 +394,22 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
       </section>
 
       <section className="rounded-lg border border-slate-800 bg-slate-900 p-5">
+        <h3 className="mb-3 text-lg font-semibold">Room allocation</h3>
+        {teams.length === 0 ? <p className="text-sm text-slate-500">No teams loaded.</p> : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs text-slate-500"><tr><th className="py-2">Team</th><th>Room</th><th>Presentation</th></tr></thead>
+              <tbody>{teams.map(team => <tr key={team.id} className="border-b border-slate-800"><td className="py-3 font-medium">{team.name}</td><td>{team.room}</td><td>{team.presentation_at || '—'}</td></tr>)}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="incident-workspace rounded-lg border border-slate-800 bg-slate-900 p-5">
         <div className="mb-4">
-          <h3 className="text-lg font-semibold">Missing participant</h3>
+          <h3 className="text-lg font-semibold">Incident queue</h3>
           <p className="mt-1 text-sm text-slate-400">
-            Create an incident, queue a dispatch, then record a simulated participant response.
+            Review incidents and dispatches, or create a new incident below.
           </p>
         </div>
         {teams.length === 0 ? (
