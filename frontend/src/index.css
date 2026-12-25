@@ -1,53 +1,56 @@
 @import "tailwindcss";
-
 @theme {
-  --color-slate-950: #f5f4f0;
-  --color-slate-900: #ffffff;
-  --color-slate-800: #d9ddd7;
-  --color-slate-700: #c5ccc5;
-  --color-slate-500: #65716a;
-  --color-slate-400: #59665f;
-  --color-slate-300: #39453e;
-  --color-slate-100: #202923;
-  --color-cyan-500: #25483a;
-  --color-cyan-400: #355b4b;
-  --color-cyan-300: #315b48;
+  --color-slate-950: #080f1c;
+  --color-slate-900: #111c2e;
+  --color-slate-800: #26364d;
+  --color-slate-700: #34465e;
+  --color-slate-500: #91a4bc;
+  --color-slate-400: #a7b7ca;
+  --color-slate-300: #c7d4e4;
+  --color-slate-100: #f0f6ff;
+  --color-cyan-500: #38d5e8;
+  --color-cyan-400: #6be4f1;
+  --color-cyan-300: #65e0ee;
 }
-:root { font-family: "Segoe UI", system-ui, sans-serif; color-scheme: light; font-synthesis: none; }
-body { margin: 0; min-width: 320px; }
-button, select { cursor: pointer; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #527d67; outline-offset: 2px; }
-.ops-console { background: #f5f4f0; color: #202923; }
-.ops-console > aside { background: #202825; color: #fff; border: 0; }
-.ops-console > aside h1 { color: #fff; letter-spacing: -0.045em; }
-.ops-console > aside .text-slate-400, .ops-console > aside .text-slate-500 { color: #b3c0b8; }
-.ops-console > aside nav button { border-radius: 4px; font-weight: 500; }
-.ops-console > aside nav button:hover, .ops-console > aside nav button.bg-slate-800 { background: #35453e; color: #fff; }
-.console-header { border-bottom: 1px solid #d9ddd7; padding-bottom: 18px; }
-.console-header h2 { letter-spacing: -0.035em; }
-.ops-console main .rounded-lg, .ops-console main .rounded-full { border-radius: 5px; }
-.ops-console main input, .ops-console main select, .ops-console main textarea { background: #fff; color: #202923; }
-.ops-console main .text-white { color: #202923; }
-.ops-console main button.bg-cyan-500, .ops-console main button.bg-red-600 { color: #fff; }
-.event-console > section:first-child { border: 0; border-bottom: 1px solid #d9ddd7; padding: 0 0 18px; background: transparent; }
-.event-stats { gap: 0; background: #e8ebe5; border: 1px solid #d6dcd3; }
-.event-stats > div { background: transparent; border: 0; border-right: 1px solid #d6dcd3; padding: 14px 18px; }
-.event-stats > div:last-child { border-right: 0; }
-.event-stats > div p + p { margin-top: 2px; font-size: 22px; }
-.event-console article { border-radius: 0; border-width: 0 0 1px; padding: 14px 0; }
-.event-console button { border-radius: 4px; }
-.event-console .bg-slate-950 { background: #f1f3ef; }
-.event-console .text-cyan-300 { color: #315b48; }
-.event-console .text-amber-300 { color: #92501c; }
-.event-console .text-emerald-300 { color: #28633f; }
-.event-console .text-red-300 { color: #a12d2d; }
-
-.incident-workspace { display: flex; flex-direction: column; }
-.incident-workspace > div:first-child { order: 0; }
-.incident-workspace > div.mt-5 { order: 1; margin-top: 0; }
-.incident-workspace > form, .incident-workspace > p { order: 2; margin-top: 18px; }
-.incident-workspace > form { border-top: 1px solid #d9ddd7; padding-top: 18px; }
-@media (min-width: 768px) {
-  .ops-console > aside { position: sticky; top: 0; height: 100vh; }
-  .ops-console main { max-width: 1600px; }
-}
+:root {font-family: "Segoe UI", system-ui, sans-serif; color-scheme: dark; background:#080f1c}
+body {margin:0; min-width:320px}
+button,select,summary {cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible {outline:2px solid #65e0ee;outline-offset:3px}
+.ops-console {background:radial-gradient(ellipse at 85% 0%,#162d46 0%,transparent 43%),#080f1c;color:#f0f6ff}
+.ops-console > aside {background:#0c1626;border-right:1px solid #26364d}
+.ops-console > aside h1 {letter-spacing:-.055em;font-size:24px;color:#fff}
+.ops-console > aside nav button {border:1px solid transparent;border-radius:8px}
+.ops-console > aside nav button.bg-slate-800 {background:#16384b;border-color:#24536a;color:#65e0ee;box-shadow:inset 3px 0 #38d5e8}
+.ops-console > aside nav button:hover {background:#203147;color:#fff}
+.console-header {border-bottom:1px solid #26364d;padding-bottom:20px}
+.console-header h2 {font-size:clamp(30px,3vw,44px);letter-spacing:-.055em;font-weight:650;line-height:1.15}
+.console-header > span {border-color:#29566a;background:#102b3b;color:#76e6f1}
+.event-console {display:flex;flex-direction:column;gap:20px}
+.workspace-settings {border:1px solid #26364d;border-radius:10px;background:#111c2e}
+.workspace-settings summary,.create-incident summary {padding:12px 16px;color:#a7b7ca;font-size:13px;font-weight:600}
+.workspace-settings section {border-top:1px solid #26364d}
+.event-stats {gap:14px}
+.event-stats > div {position:relative;overflow:hidden;border:1px solid #2a4059;background:linear-gradient(135deg,#172a40,#101b2c);border-radius:14px;padding:20px}
+.event-stats > div::before {content:"";position:absolute;top:0;left:0;width:44px;height:3px;background:#38d5e8}
+.event-stats > div:nth-child(2)::before {background:#ffb454}
+.event-stats > div:nth-child(3)::before {background:#9c8bff}
+.event-stats > div:nth-child(4)::before {background:#4adeaa}
+.event-stats > div p + p {font-size:34px;letter-spacing:-.05em;line-height:1.2}
+.operations-grid {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,1fr);gap:18px;align-items:start}
+.operations-grid .queue-panel {grid-column:1;grid-row:1}
+.operations-grid .allocation-panel {grid-column:2;grid-row:1}
+.event-console section:not(.workspace-settings section) {background:#111c2e;border:1px solid #293b52;border-radius:14px;box-shadow:0 8px 24px #00000018}
+.event-console h3 {font-size:20px;letter-spacing:-.025em;color:#f0f6ff}
+.event-console .queue-heading {border-bottom:1px solid #293b52;padding-bottom:14px}
+.event-console article {background:#152338;border:1px solid #30435c;border-radius:10px;padding:16px}
+.event-console .create-incident {border:1px solid #30435c;border-radius:8px;margin-top:12px}
+.create-incident form {padding:14px}
+.event-console button {border-radius:8px}
+.event-console button:hover:not(:disabled) {border-color:#38d5e8}
+.event-console input,.event-console select,.event-console textarea {background:#0b1525;color:#edf5ff;border-color:#34465e;border-radius:8px}
+.event-console .allocation-panel table {font-size:13px}
+.event-console .allocation-panel td {padding:12px 4px 12px 0}
+.event-console .allocation-panel th {padding-right:8px}
+.event-console .allocation-panel tbody tr:last-child {border:0}
+@media(max-width:1150px){.operations-grid{grid-template-columns:minmax(0,1fr)}.operations-grid .queue-panel,.operations-grid .allocation-panel{grid-column:1;grid-row:auto}.operations-grid .queue-panel{order:0}.operations-grid .allocation-panel{order:1}}
+@media(min-width:768px){.ops-console > aside{position:sticky;top:0;height:100vh;flex-shrink:0}.ops-console main{max-width:1700px}}
