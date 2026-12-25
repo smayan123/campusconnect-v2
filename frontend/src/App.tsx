@@ -104,7 +104,7 @@ const callStatuses: CallStatus[] = [
 
 function App() {
   const [organizerToken, setOrganizerToken] = useState('')
-  const [activePage, setActivePage] = useState<Page>('Overview')
+  const [activePage, setActivePage] = useState<Page>('Event Intelligence')
 
   const [calls, setCalls] = useState<DetailedCall[]>([])
   const [callsLoading, setCallsLoading] = useState(false)
@@ -520,7 +520,7 @@ function App() {
     'rounded-md bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400'
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 md:flex">
+    <div className="ops-console min-h-screen bg-slate-950 text-slate-100 md:flex">
       <aside className="flex w-full flex-col border-r border-slate-800 bg-slate-900 p-5 md:min-h-screen md:w-64">
         <div className="mb-8">
           <h1 className="text-xl font-semibold text-slate-100">
@@ -553,9 +553,9 @@ function App() {
       </aside>
 
       <main className="min-w-0 flex-1 p-5 md:p-8">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <header className="console-header mb-6 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-sm text-slate-400">Event operations</p>
+            <p className="text-sm text-slate-400">Organizer console /</p>
             <h2 className="mt-1 text-2xl font-semibold">{activePage}</h2>
           </div>
 
