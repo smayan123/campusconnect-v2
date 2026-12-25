@@ -193,7 +193,9 @@ function App() {
     try {
       const [legacyResponse, eventResponse] = await Promise.all([
         fetch(`${API_BASE_URL}/api/incidents`),
-        fetch(`${API_BASE_URL}/api/event/incidents`),
+        fetch(`${API_BASE_URL}/api/event/incidents`, {
+          headers: { 'X-Organizer-Token': organizerToken.trim() },
+        }),
       ])
       const [legacyData, eventData] = await Promise.all([
         legacyResponse.json(),
