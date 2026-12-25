@@ -103,6 +103,7 @@ const callStatuses: CallStatus[] = [
 ]
 
 function App() {
+  const [organizerToken, setOrganizerToken] = useState('')
   const [activePage, setActivePage] = useState<Page>('Overview')
 
   const [calls, setCalls] = useState<DetailedCall[]>([])
@@ -699,7 +700,7 @@ function App() {
           </div>
         )}
 
-        {activePage === 'Event Intelligence' && <EventOperations />}
+        {activePage === 'Event Intelligence' && <EventOperations organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
