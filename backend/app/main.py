@@ -572,7 +572,9 @@ def get_calls():
 
 @app.get("/api/voice/outcomes")
 def get_voice_outcomes():
-    return VOICE_OUTCOMES
+    with get_db_connection() as connection:
+        rows = connection.execute("SELECT data FROM voice_outcomes ORDER BY id").fetchall()
+    return [json.loads(row["data"]) for row in rows]
 
 
 @app.get("/api/voice/sessions")
@@ -791,7 +793,7 @@ def create_outbound_call(data: OutboundCallRequest):
             "id": call_id,
             "name": data.participant_name,
             "team": "Not assigned",
-            "status": "Calling" if result.get("mode") == "real" else "Queued",
+            "status": "Calling" if result.get("mode") == "twilio" else "Queued",
             "phoneNumber": data.to_number,
             "createdAt": now,
             "mode": result.get("mode", "unknown"),
