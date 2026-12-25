@@ -49,6 +49,12 @@ class OutboundCallRequest(BaseModel):
     participant_name: str = "Participant"
 
 
+class ExecuteActionRequest(BaseModel):
+    to_number: str = ""
+    participant_name: str = "Participant"
+    confirm_real_call: bool = False
+
+
 class ActionStatusUpdate(BaseModel):
     status: Literal[
         "Approved",
@@ -700,7 +706,7 @@ def update_action_status(
 
 
 @app.post("/api/actions/{action_id}/execute")
-def execute_action(action_id: str):
+def execute_action(action_id: str, data: ExecuteActionRequest):
     action = next(
         (item for item in ACTIONS if item["id"] == action_id),
         None,
@@ -726,7 +732,27 @@ def execute_action(action_id: str):
 
     action_type = action["type"]
 
-    if action_type == "help_incident":
+    call_result = None
+    if action_type == "help_incident" and data.to_number:
+        from app.twilio_service import MOCK_CALLS
+        import re
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", data.to_number):
+            raise HTTPException(status_code=422, detail="Invalid international phone number")
+        if not MOCK_CALLS and not data.confirm_real_call:
+            raise HTTPException(status_code=409, detail="Real call confirmation required")
+        call_result = start_outbound_call(data.to_number, data.participant_name)
+        if not call_result.get("success"):
+            raise HTTPException(status_code=502, detail="Call could not be started")
+        now = utc_now()
+        call = {"id": call_result["call_sid"], "call_sid": call_result["call_sid"],
+                "name": data.participant_name, "team": action.get("team", "Not assigned"),
+                "status": "Calling" if call_result["mode"] == "twilio" else "Queued",
+                "phoneNumber": data.to_number, "createdAt": now, "mode": call_result["mode"]}
+        save_call(call)
+        CALLS.insert(0, call)
+        outcome = "Call queued (" + call_result["mode"] + ")."
+    elif action_type == "help_incident":
+        raise HTTPException(status_code=422, detail="Recipient number required")
         outcome = (
             "Simulation successful: assistance request for "
             f"{action.get('room_number') or 'an unspecified location'} "
@@ -756,13 +782,14 @@ def execute_action(action_id: str):
 
     now = utc_now()
     execution_record = {
-        "mode": "simulation",
-        "status": "simulated",
+        "mode": call_result["mode"] if call_result else "simulation",
+        "call_sid": call_result.get("call_sid") if call_result else None,
+        "status": "queued" if call_result else "simulated",
         "success": True,
         "message": outcome,
         "started_at": now,
         "completed_at": now,
-        "real_world_action_performed": False,
+        "real_world_action_performed": bool(call_result and call_result["mode"] == "twilio"),
     }
 
     action["execution"] = execution_record
@@ -772,7 +799,7 @@ def execute_action(action_id: str):
 
     return {
         "success": True,
-        "message": "Action execution simulation completed.",
+        "message": "Action execution recorded.",
         "execution": execution_record,
         "action": action,
     }
