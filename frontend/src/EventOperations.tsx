@@ -114,8 +114,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
   const [oldRoom, setOldRoom] = useState('A-204')
   const [newRoom, setNewRoom] = useState('C-301')
-  const [allTeams, setAllTeams] = useState(true)
-  const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([])
+  const [selectedRoomTeam, setSelectedRoomTeam] = useState('')
 
   const eventRequest = useCallback(
     <T,>(path: string, init?: RequestInit) =>
@@ -310,11 +309,11 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
           old_room: oldRoom.trim(),
           new_room: newRoom.trim(),
           reason: 'Organizer room update',
-          ...(allTeams ? {} : { affected_team_ids: selectedTeamIds }),
+          affected_team_ids: [selectedRoomTeam],
         }),
       })
       await refresh()
-      setNotice('Room change fan-out created and sorted by presentation time.')
+      setNotice('Exclusive room change created and sorted by presentation time.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create room change')
     } finally {
@@ -508,7 +507,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         <div className="mb-4">
           <h3 className="text-lg font-semibold">2. Room-change fan-out</h3>
           <p className="mt-1 text-sm text-slate-400">
-            Each affected team gets an individual queued notification. A change completes only when every selected team acknowledges it.
+            Move one team to an unoccupied room for the entire event. The move completes after acknowledgement.
           </p>
         </div>
         <form onSubmit={createRoomChange} className="grid gap-3 md:grid-cols-2">
@@ -520,36 +519,17 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
             New room
             <input className={fieldClass} value={newRoom} onChange={(event) => setNewRoom(event.target.value)} required />
           </label>
+          <label className="text-sm text-slate-300">
+            Team to move
+            <select className={fieldClass} value={selectedRoomTeam} onChange={(event) => setSelectedRoomTeam(event.target.value)} required>
+              <option value="">Select team</option>
+              {teamsInOldRoom.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+            </select>
+          </label>
           <div className="md:col-span-2">
-            <label className="flex items-center gap-2 text-sm text-slate-300">
-              <input type="checkbox" checked={allTeams} onChange={(event) => setAllTeams(event.target.checked)} />
-              Notify every team currently assigned to {oldRoom || 'this room'}
-            </label>
-            {!allTeams && (
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {teamsInOldRoom.map((team) => (
-                  <label key={team.id} className="flex items-center gap-2 rounded-lg border border-slate-800 p-2 text-sm text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={selectedTeamIds.includes(team.id)}
-                      onChange={(event) => setSelectedTeamIds((previous) => event.target.checked
-                        ? [...previous, team.id]
-                        : previous.filter((id) => id !== team.id))}
-                    />
-                    {team.name} · presentation {team.presentation_at || 'not set'}
-                  </label>
-                ))}
-                {teamsInOldRoom.length === 0 && <p className="text-sm text-slate-500">No teams currently match this room.</p>}
-              </div>
-            )}
-          </div>
-          <div className="md:col-span-2">
-            <button type="submit" className={buttonClass} disabled={saving || !oldRoom.trim() || !newRoom.trim()}>
-              Create room-change fan-out
+            <button type="submit" className={buttonClass} disabled={saving || !oldRoom.trim() || !newRoom.trim() || !teamsInOldRoom.some((team) => team.id === selectedRoomTeam)}>
+              Create room change
             </button>
-            {!allTeams && selectedTeamIds.length === 0 && (
-              <span className="ml-3 text-xs text-amber-300">No teams selected: this creates a completed, zero-recipient change.</span>
-            )}
           </div>
         </form>
 
