@@ -381,11 +381,11 @@ def seed_demo() -> dict[str, Any]:
              {"id": "P12-B", "name": "Kabir", "phone": "+910000000122", "status": "missing"}]},
         {"id": "TEAM-08", "name": "Team 08", "lead_name": "Meera",
          "lead_phone": "+910000000008", "presentation_at": "13:45",
-         "room": "A-204", "participants": [
+         "room": "B-105", "participants": [
              {"id": "P08-A", "name": "Dev", "phone": "+910000000081", "status": "present"}]},
         {"id": "TEAM-04", "name": "Team 04", "lead_name": "Ishaan",
          "lead_phone": "+910000000004", "presentation_at": "15:00",
-         "room": "A-204", "participants": [
+         "room": "C-302", "participants": [
              {"id": "P04-A", "name": "Anya", "phone": "+910000000041", "status": "present"}]},
     ]
     for team in teams:
@@ -666,40 +666,48 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
     if data.old_room.casefold() == data.new_room.casefold():
         raise HTTPException(422, "new_room must differ from old_room")
 
-    teams = all_rows("event_teams")
-    selected = None if data.affected_team_ids is None else set(data.affected_team_ids)
-    affected = [
-        team for team in teams
-        if (selected is None or team["id"] in selected)
-        and team.get("room", "").casefold() == data.old_room.casefold()
-    ]
-    # Earlier presentation slots are notified first.
-    affected.sort(key=lambda team: team.get("presentation_at", "99:99"))
-    change = {
-        "id": "ROOM-" + uuid.uuid4().hex[:10].upper(),
-        "old_room": data.old_room,
-        "new_room": data.new_room,
-        "reason": data.reason,
-        "status": "completed" if not affected else "in_progress",
-        "created_at": now(),
-        "total_teams": len(affected),
-        "acknowledged": 0,
-        "dispatches": [],
-    }
-    for team in affected:
-        change["dispatches"].append({
-            "id": "RND-" + uuid.uuid4().hex[:10].upper(),
-            "team_id": team["id"],
-            "team_name": team["name"],
-            "presentation_at": team.get("presentation_at"),
-            "message": (
-                f"{team['name']}: your room has changed from "
-                f"{data.old_room} to {data.new_room}."
-            ),
-            "status": "pending",
-            "created_at": now(),
-        })
-    put("event_room_changes", change["id"], change)
+    # One room belongs to one team for the entire event, regardless of slot.
+    # Serialize reservation checks with creation of pending room changes.
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        teams = [json.loads(row["data"]) for row in db.execute(
+            "SELECT data FROM event_teams"
+        ).fetchall()]
+        selected = None if data.affected_team_ids is None else set(data.affected_team_ids)
+        affected = [
+            team for team in teams
+            if team.get("room", "").strip().casefold() == data.old_room.casefold()
+            and (selected is None or team["id"] in selected)
+        ]
+        if len(affected) != 1 or (selected is not None and len(selected) != 1):
+            raise HTTPException(422, "Select exactly one team in the current room.")
+        team = affected[0]
+        if any(t["id"] != team["id"] and
+               t.get("room", "").strip().casefold() == data.new_room.casefold()
+               for t in teams):
+            raise HTTPException(409, "This room is already assigned to another team.")
+        for row in db.execute("SELECT data FROM event_room_changes").fetchall():
+            pending = json.loads(row["data"])
+            if pending.get("status") != "in_progress":
+                continue
+            if pending.get("new_room", "").strip().casefold() == data.new_room.casefold():
+                raise HTTPException(409, "This room is reserved by a pending change.")
+            if any(d["team_id"] == team["id"] for d in pending.get("dispatches", [])):
+                raise HTTPException(409, "This team already has a pending room change.")
+        change = {
+            "id": "ROOM-" + uuid.uuid4().hex[:10].upper(),
+            "old_room": data.old_room, "new_room": data.new_room,
+            "reason": data.reason, "status": "in_progress", "created_at": now(),
+            "total_teams": 1, "acknowledged": 0,
+            "dispatches": [{
+                "id": "RND-" + uuid.uuid4().hex[:10].upper(),
+                "team_id": team["id"], "team_name": team["name"],
+                "presentation_at": team.get("presentation_at"),
+                "message": f"{team['name']}: your room has changed from {data.old_room} to {data.new_room}.",
+                "status": "pending", "created_at": now(),
+            }],
+        }
+        _write_json(db, "event_room_changes", change["id"], change)
     return change
 
 
