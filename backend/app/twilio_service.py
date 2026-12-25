@@ -1,5 +1,6 @@
 
 import os
+from uuid import uuid4
 from typing import Any
 
 # Mock mode is enabled by default.
@@ -21,7 +22,7 @@ def start_outbound_call(
         return {
             "success": True,
             "mode": "mock",
-            "call_sid": "MOCK-CALL-001",
+            "call_sid": f"MOCK-CALL-{uuid4().hex}",
             "to": to_number,
             "participant": participant_name,
             "status": "queued",
