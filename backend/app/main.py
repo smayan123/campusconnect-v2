@@ -753,11 +753,6 @@ def execute_action(action_id: str, data: ExecuteActionRequest):
         outcome = "Call queued (" + call_result["mode"] + ")."
     elif action_type == "help_incident":
         raise HTTPException(status_code=422, detail="Recipient number required")
-        outcome = (
-            "Simulation successful: assistance request for "
-            f"{action.get('room_number') or 'an unspecified location'} "
-            "was prepared for the event operations team."
-        )
     elif action_type == "team_notification":
         outcome = (
             "Simulation successful: a team notification was prepared "
