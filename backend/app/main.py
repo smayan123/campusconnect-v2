@@ -17,6 +17,7 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import start_outbound_call
+from app.attendance import router as attendance_router
 
 
 print("CAMPUSCONNECT MAIN.PY LOADED")
@@ -27,6 +28,8 @@ app = FastAPI(
     description="Backend API for CampusConnect event operations",
     version="1.2.0",
 )
+
+app.include_router(attendance_router)
 
 app.add_middleware(
     CORSMiddleware,
