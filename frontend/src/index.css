@@ -41,3 +41,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .event-console .text-amber-300 { color: #92501c; }
 .event-console .text-emerald-300 { color: #28633f; }
 .event-console .text-red-300 { color: #a12d2d; }
+
+.incident-workspace { display: flex; flex-direction: column; }
+.incident-workspace > div:first-child { order: 0; }
+.incident-workspace > div.mt-5 { order: 1; margin-top: 0; }
+.incident-workspace > form, .incident-workspace > p { order: 2; margin-top: 18px; }
+.incident-workspace > form { border-top: 1px solid #d9ddd7; padding-top: 18px; }
+@media (min-width: 768px) {
+  .ops-console > aside { position: sticky; top: 0; height: 100vh; }
+  .ops-console main { max-width: 1600px; }
+}
