@@ -1,28 +1,43 @@
 @import "tailwindcss";
 
-/* Control desk palette: neutral blue-grey surfaces and a restrained teal accent. */
 @theme {
-  --color-slate-950: #151c22;
-  --color-slate-900: #1d262e;
-  --color-slate-800: #303c46;
-  --color-slate-700: #43515d;
-  --color-slate-500: #94a2ae;
-  --color-slate-400: #aab6c0;
-  --color-slate-300: #cbd4db;
-  --color-cyan-500: #78c6b5;
-  --color-cyan-400: #91d4c5;
-  --color-cyan-300: #a6dace;
+  --color-slate-950: #f5f4f0;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #d9ddd7;
+  --color-slate-700: #c5ccc5;
+  --color-slate-500: #65716a;
+  --color-slate-400: #59665f;
+  --color-slate-300: #39453e;
+  --color-slate-100: #202923;
+  --color-cyan-500: #25483a;
+  --color-cyan-400: #355b4b;
+  --color-cyan-300: #315b48;
 }
-
-:root {
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-synthesis: none;
-  color-scheme: dark;
-  font-variant-numeric: tabular-nums;
-}
+:root { font-family: "Segoe UI", system-ui, sans-serif; color-scheme: light; font-synthesis: none; }
 body { margin: 0; min-width: 320px; }
 button, select { cursor: pointer; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: 2px solid #91d4c5;
-  outline-offset: 2px;
-}
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #527d67; outline-offset: 2px; }
+.ops-console { background: #f5f4f0; color: #202923; }
+.ops-console > aside { background: #202825; color: #fff; border: 0; }
+.ops-console > aside h1 { color: #fff; letter-spacing: -0.045em; }
+.ops-console > aside .text-slate-400, .ops-console > aside .text-slate-500 { color: #b3c0b8; }
+.ops-console > aside nav button { border-radius: 4px; font-weight: 500; }
+.ops-console > aside nav button:hover, .ops-console > aside nav button.bg-slate-800 { background: #35453e; color: #fff; }
+.console-header { border-bottom: 1px solid #d9ddd7; padding-bottom: 18px; }
+.console-header h2 { letter-spacing: -0.035em; }
+.ops-console main .rounded-lg, .ops-console main .rounded-full { border-radius: 5px; }
+.ops-console main input, .ops-console main select, .ops-console main textarea { background: #fff; color: #202923; }
+.ops-console main .text-white { color: #202923; }
+.ops-console main button.bg-cyan-500, .ops-console main button.bg-red-600 { color: #fff; }
+.event-console > section:first-child { border: 0; border-bottom: 1px solid #d9ddd7; padding: 0 0 18px; background: transparent; }
+.event-stats { gap: 0; background: #e8ebe5; border: 1px solid #d6dcd3; }
+.event-stats > div { background: transparent; border: 0; border-right: 1px solid #d6dcd3; padding: 14px 18px; }
+.event-stats > div:last-child { border-right: 0; }
+.event-stats > div p + p { margin-top: 2px; font-size: 22px; }
+.event-console article { border-radius: 0; border-width: 0 0 1px; padding: 14px 0; }
+.event-console button { border-radius: 4px; }
+.event-console .bg-slate-950 { background: #f1f3ef; }
+.event-console .text-cyan-300 { color: #315b48; }
+.event-console .text-amber-300 { color: #92501c; }
+.event-console .text-emerald-300 { color: #28633f; }
+.event-console .text-red-300 { color: #a12d2d; }
