@@ -345,7 +345,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/20 bg-slate-900 p-5">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-900 p-5">
         <div className="min-w-64 flex-1">
           <h3 className="text-lg font-semibold">Event intelligence and dispatch</h3>
           <p className="mt-1 text-sm text-slate-400">
@@ -386,16 +386,16 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
           ['Active dispatches', summary?.active_dispatches ?? 0],
           ['Room acknowledgements', `${summary?.room_notifications_acknowledged ?? 0}/${summary?.room_notifications_total ?? 0}`],
         ].map(([label, value]) => (
-          <div key={String(label)} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+          <div key={String(label)} className="rounded-lg border border-slate-800 bg-slate-900 p-4">
             <p className="text-sm text-slate-400">{label}</p>
-            <p className="mt-2 text-2xl font-bold text-cyan-300">{value}</p>
+            <p className="mt-2 text-2xl font-semibold text-slate-100">{value}</p>
           </div>
         ))}
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+      <section className="rounded-lg border border-slate-800 bg-slate-900 p-5">
         <div className="mb-4">
-          <h3 className="text-lg font-semibold">1. Missing participant workflow</h3>
+          <h3 className="text-lg font-semibold">Missing participant</h3>
           <p className="mt-1 text-sm text-slate-400">
             Create an incident, queue a dispatch, then record a simulated participant response.
           </p>
@@ -458,7 +458,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
                       Participant: {incident.participant_id || 'Team-level'} · Priority {incident.priority}
                     </p>
                   </div>
-                  <span className="rounded-full bg-slate-800 px-3 py-1 text-xs text-cyan-300">{incident.status}</span>
+                  <span className="rounded-md bg-slate-800 px-3 py-1 text-xs text-cyan-300">{incident.status}</span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" className={buttonClass} onClick={() => void dispatchIncident(incident.id)} disabled={saving}>
@@ -503,7 +503,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+      <section className="rounded-lg border border-slate-800 bg-slate-900 p-5">
         <div className="mb-4">
           <h3 className="text-lg font-semibold">2. Room-change fan-out</h3>
           <p className="mt-1 text-sm text-slate-400">
