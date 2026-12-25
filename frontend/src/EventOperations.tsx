@@ -344,12 +344,12 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="event-console space-y-5">
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-900 p-5">
         <div className="min-w-64 flex-1">
-          <h3 className="text-lg font-semibold">Event intelligence and dispatch</h3>
+          <h3 className="text-lg font-semibold">Event workspace</h3>
           <p className="mt-1 text-sm text-slate-400">
-            Persistent Team 12 check-in workflow and room-change acknowledgement tracking.
+            Manage check-ins, dispatches and room updates.
           </p>
           <label className="mt-3 block max-w-xl text-sm text-slate-300">
             Organizer access token
@@ -379,7 +379,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
       {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-300">{notice}</p>}
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="event-stats grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
           ['Teams seeded', summary?.teams ?? 0],
           ['Open incidents', summary?.open_incidents ?? 0],
@@ -505,7 +505,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
       <section className="rounded-lg border border-slate-800 bg-slate-900 p-5">
         <div className="mb-4">
-          <h3 className="text-lg font-semibold">2. Room-change fan-out</h3>
+          <h3 className="text-lg font-semibold">Room changes</h3>
           <p className="mt-1 text-sm text-slate-400">
             Move one team to an unoccupied room for the entire event. The move completes after acknowledgement.
           </p>
