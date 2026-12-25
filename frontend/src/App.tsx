@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from 'react'
 import './App.css'
+import Attendance from './Attendance'
 import {
   API_BASE_URL,
   getCalls,
@@ -15,6 +16,7 @@ import {
 } from './services/api'
 
 type Page =
+  | 'Attendance'
   | 'Overview'
   | 'Incidents'
   | 'Live calls'
@@ -73,6 +75,7 @@ type RoomChange = {
 type CallStatus = 'Calling' | 'Connected' | 'Waiting' | 'Queued'
 
 const navigation: Page[] = [
+  'Attendance',
   'Overview',
   'Incidents',
   'Live calls',
@@ -97,7 +100,7 @@ const callStatuses: CallStatus[] = [
 ]
 
 function App() {
-  const [activePage, setActivePage] = useState<Page>('Overview')
+  const [activePage, setActivePage] = useState<Page>(new URLSearchParams(window.location.search).has('team') ? 'Attendance' : 'Overview')
 
   const [calls, setCalls] = useState<DetailedCall[]>([])
   const [callsLoading, setCallsLoading] = useState(false)
@@ -659,6 +662,8 @@ function App() {
             </section>
           </div>
         )}
+
+        {activePage === 'Attendance' && <Attendance />}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
