@@ -42,8 +42,10 @@ export interface ActionRecord {
   created_at: string;
 }
 
-export async function getCalls(): Promise<CallRecord[]> {
-  const response = await fetch(`${API_BASE_URL}/api/calls`);
+export async function getCalls(organizerToken = ''): Promise<CallRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/api/calls`, {
+    headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
+  });
 
   if (!response.ok) {
     throw new Error('Failed to fetch calls');
@@ -54,12 +56,14 @@ export async function getCalls(): Promise<CallRecord[]> {
 
 export async function createOutboundCall(
   to_number: string,
-  participant_name: string
+  participant_name: string,
+  organizerToken = ''
 ): Promise<OutboundCallResponse> {
   const response = await fetch(`${API_BASE_URL}/api/calls/outbound`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
     },
     body: JSON.stringify({ to_number, participant_name }),
   });
@@ -72,12 +76,16 @@ export async function createOutboundCall(
 }
 
 export async function analyzeParticipantResponse(
-  message: string
+  message: string,
+  organizerToken = '',
+  idempotencyKey = ''
 ): Promise<ParticipantAnalysis> {
   const response = await fetch(`${API_BASE_URL}/api/participant-response`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
     },
     body: JSON.stringify({ message }),
   });
@@ -89,8 +97,10 @@ export async function analyzeParticipantResponse(
   return response.json();
 }
 
-export async function getParticipantResponses(): Promise<ParticipantAnalysis[]> {
-  const response = await fetch(`${API_BASE_URL}/api/participant-responses`);
+export async function getParticipantResponses(organizerToken = ''): Promise<ParticipantAnalysis[]> {
+  const response = await fetch(`${API_BASE_URL}/api/participant-responses`, {
+    headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
+  });
 
   if (!response.ok) {
     throw new Error('Failed to fetch participant responses');
@@ -99,8 +109,10 @@ export async function getParticipantResponses(): Promise<ParticipantAnalysis[]> 
   return response.json();
 }
 
-export async function getActions(): Promise<ActionRecord[]> {
-  const response = await fetch(`${API_BASE_URL}/api/actions`);
+export async function getActions(organizerToken = ''): Promise<ActionRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/api/actions`, {
+    headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
+  });
 
   if (!response.ok) {
     throw new Error('Failed to fetch actions');
