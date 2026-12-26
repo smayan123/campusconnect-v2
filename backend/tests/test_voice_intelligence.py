@@ -176,3 +176,12 @@ def test_twilio_eta_callback_creates_one_persisted_action(
     assert len(actions) == 1
     assert actions[0]["eta_minutes"] == 120
     assert main.find_call_by_sid(call_sid)["eta_minutes"] == 120
+
+
+def test_locked_room_access_issue_is_classified_as_help():
+    result = process_participant_response(
+        "The lab room is locked and I can't get in. Please help."
+    )
+
+    assert result["intent"] == "help_request"
+    assert result["needs_help"] is True
