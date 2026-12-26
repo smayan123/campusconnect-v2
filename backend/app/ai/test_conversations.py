@@ -1,5 +1,4 @@
-
-from backend.app.ai.agent import process_participant_response
+from app.ai.agent import process_participant_response
 
 
 # Three sample CampusConnect participant conversations

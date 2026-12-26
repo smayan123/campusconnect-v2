@@ -1,119 +1,121 @@
-# CampusConnect v2 — API Contract (Draft)
+# CampusConnect v2 — Implemented API Contract
 
-This is the shared integration boundary for Member 1 (backend) and Member 2 (AI voice/frontend). Keep this document updated through reviewed commits.
+This document describes the Event Intelligence routes currently implemented by the FastAPI backend. It replaces the earlier aspirational /api/v1 draft.
 
-Base URL during local development: `http://localhost:8000/api/v1`
+## Base URL and conventions
 
-## General conventions
+- Local base URL: http://127.0.0.1:8000
+- Event route prefix: /api/event
+- Request and response bodies use JSON.
+- IDs are prefixed strings such as INC-..., DSP-..., and ROOM-...; they are not UUIDs.
+- Timestamps are ISO 8601 strings in UTC.
+- State is persisted in SQLite.
+- The event demo uses synthetic participant and team records.
 
-- JSON request and response bodies.
-- UUID strings for persistent resource IDs.
-- Timestamps in ISO 8601 UTC.
-- All state-changing operations must be authenticated in deployed environments.
-- Use idempotency keys for incident and dispatch creation.
-- Do not include secrets or unnecessary personal data in API payloads.
+## Pagination and rate limiting
 
-## Backend → AI/communications: create an interaction
+List endpoints accept `limit` (default 50, minimum 1, maximum 200) and `offset` (default 0, minimum 0). The JSON response remains an array for frontend compatibility. Each paginated response includes `X-Total-Count`, `X-Limit`, and `X-Offset` headers. This applies to `/api/event/teams`, `/api/event/incidents`, `/api/event/dispatches`, `/api/event/room-changes`, and the core `/api/calls`, `/api/actions`, `/api/incidents`, `/api/room-changes`, `/api/voice/outcomes`, `/api/voice/sessions`, and `/api/participant-responses` lists.
 
-`POST /dispatches/{dispatch_id}/interactions`
+Event Intelligence routes are rate-limited by client IP. Defaults are 120 requests per 60-second window per application worker. Excess requests receive HTTP 429 and `Retry-After`. The limiter is process-local; use a shared limiter or gateway for multi-worker production deployments.
 
-Example request:
-```json
-{
-  "incident_id": "00000000-0000-4000-8000-000000000012",
-  "dispatch_id": "00000000-0000-4000-8000-000000000112",
-  "recipient_id": "00000000-0000-4000-8000-000000000045",
-  "channel": "voice",
-  "purpose": "missing_team_member",
-  "context": {
-    "event_name": "Campus TechFest",
-    "team_name": "Team 12",
-    "judging_slot": "10:30"
-  },
-  "callback_url": "https://backend.example.com/api/v1/interactions/callback"
-}
-```
+Every response includes `X-Request-ID`. Voice and action execution logs include workflow identifiers for troubleshooting.
 
-The backend remains authoritative for recipient consent, contact permissions, quiet hours, retry budget, and approval requirements.
+## Authentication
 
-## AI/communications → Backend: interaction outcome
+Every route under /api/event, including GET routes, requires this header:
 
-`POST /interactions/{interaction_id}/outcome`
+**X-Organizer-Token: the value of CAMPUSCONNECT_ORGANIZER_TOKEN**
 
-Example request:
-```json
-{
-  "status": "completed",
-  "outcome": "participant_delayed",
-  "structured_data": {
-    "eta_minutes": 20,
-    "team_name_confirmed": "Team 12"
-  },
-  "requires_human_follow_up": false,
-  "summary": "Participant reported being delayed in traffic and expects to arrive in 20 minutes."
-}
-```
+Configure CAMPUSCONNECT_ORGANIZER_TOKEN in the backend environment. The API fails closed with HTTP 503 when the server token is not configured. Missing or incorrect request tokens return HTTP 401.
 
-Allowed outcome values will be formalized in Pydantic enums during implementation. LLM-produced values must be validated before any database change.
+The dashboard asks the organizer to enter the token and sends it in the header. It remains in page memory only; do not expose it through a VITE_ environment variable or commit it.
 
-## Organizer approval
+## Event and team data
 
-`POST /incidents/{incident_id}/approval-requests`
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /api/event/seed-demo | Idempotently seed the synthetic demo teams if they do not already exist. |
+| GET | /api/event/teams | List seeded teams and their participant records. |
+| GET | /api/event/summary | Return dashboard counts for teams, incidents, dispatches, and room acknowledgements. |
 
-Creates an approval request for a restricted action, such as holding a judging slot.
+POST /api/event/seed-demo returns success, teams_seeded, and mode. It does not contact participants.
 
-`POST /approvals/{approval_id}/decision`
+## Incidents and participant dispatches
 
-Example request:
-```json
-{
-  "decision": "approved",
-  "comment": "Hold the slot for up to 20 minutes."
-}
-```
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /api/event/incidents | Create an incident for a team or participant. |
+| GET | /api/event/incidents | List incidents and their timelines. |
+| POST | /api/event/incidents/{incident_id}/dispatch | Queue or reuse the dispatch associated with an incident. |
+| GET | /api/event/dispatches | List dispatches and their timelines. |
+| POST | /api/event/dispatches/{dispatch_id}/response | Record a participant response and update dispatch/incident state. |
+| POST | /api/event/dispatches/{dispatch_id}/follow-up | Create or return the idempotent team-lead follow-up action. |
 
-Only an authenticated organizer may approve or reject. Approval must be recorded with the actor and timestamp.
+### Create an incident
 
-## Room-change trigger
+POST /api/event/incidents
 
-`POST /events/{event_id}/room-changes`
+Required JSON fields:
+- team_id: existing team ID.
+- description: non-empty incident description.
 
-Example request:
-```json
-{
-  "old_room_id": "hall-a",
-  "new_room_id": "hall-c",
-  "effective_at": "2026-12-20T09:30:00Z",
-  "reason": "Venue capacity adjustment"
-}
-```
+Optional fields:
+- participant_id: participant belonging to the selected team, or null.
+- kind: defaults to missing_participant.
+- priority: integer from 1 (highest) to 5 (lowest), default 2.
 
-The backend finds affected teams and creates one dispatch item per affected team.
+### Queue a dispatch
 
-## Dashboard endpoints (planned)
+POST /api/event/incidents/{incident_id}/dispatch
 
-- `GET /events/{event_id}/ops-board`
-- `GET /incidents?event_id={event_id}`
-- `GET /incidents/{incident_id}`
-- `GET /dispatches?incident_id={incident_id}`
-- `GET /calls?incident_id={incident_id}`
-- `POST /incidents/{incident_id}/retry` (subject to policy checks)
+No request body is required. The response includes:
+- dispatch: the persisted dispatch record.
+- dispatch_reused: whether an existing dispatch was returned.
+- call_mode: mock_or_manual.
+- note: confirms that the endpoint only queues work and sends no call or SMS.
 
-## Realtime events (planned)
+Concurrent retries are serialized in SQLite. An unresolved help/clarification dispatch is reused rather than hidden by another dispatch's arrival. A completed dispatch remains terminal.
 
-WebSocket: `/api/v1/ws/events/{event_id}`
+### Record a participant response
 
-Initial event names:
-- `incident.detected`
-- `incident.updated`
-- `dispatch.created`
-- `dispatch.status_changed`
-- `interaction.started`
-- `interaction.completed`
-- `approval.requested`
-- `approval.decided`
-- `room_change.progress`
+POST /api/event/dispatches/{dispatch_id}/response
 
-## Important boundary
+JSON fields:
+- message: free-text response, default empty.
+- eta: optional ETA text.
+- arrived: boolean, default false.
+- needs_help: boolean, default false.
 
-Member 2 owns Twilio and the conversation experience. Member 1 owns workflow state, authorization, database writes, policy enforcement, and incident resolution. Member 2 returns structured interaction outcomes; Member 1 validates and applies them.
+The response is added to the dispatch timeline. Explicit ETAs are parsed into minutes. Arrival is terminal for that dispatch; needs_help and needs_clarification remain organizer-attention states.
+
+### Dispatch expiry policy
+
+- A queued dispatch expires after EVENT_DISPATCH_QUEUE_TTL_SECONDS (default 900, or 15 minutes) without a participant response.
+- An eta_received dispatch expires after its recorded ETA plus EVENT_DISPATCH_ETA_GRACE_SECONDS (default 300, or 5 minutes).
+- Expiry is evaluated transactionally when the incident is dispatched again. The stale record is retained with status expired and a timeline entry; a fresh dispatch can then be queued.
+- needs_help and needs_clarification do not auto-expire. They remain visible for organizer action.
+- arrived, closed, and resolved remain terminal and are not reopened by a retry.
+
+POST /api/event/dispatches/{dispatch_id}/follow-up creates a persisted Pending Action Queue item only once per dispatch. The endpoint does not contact the team lead; a separate organizer approval/action workflow is required.
+
+## Room-change fan-out
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /api/event/room-changes | Create a room-change record and one notification record per selected affected team. |
+| GET | /api/event/room-changes | List room changes and notification acknowledgement status. |
+| POST | /api/event/room-changes/{change_id}/ack/{dispatch_id} | Record an organizer acknowledgement. |
+
+POST /api/event/room-changes accepts:
+- old_room and new_room: required non-empty room names; they must differ.
+- affected_team_ids: optional list. Omit or use null to select all teams in the old room; use [] to select none.
+- reason: optional text, default Room change.
+
+The response contains the room-change ID, status, counts, and per-team notification records. A room move is applied only when all selected notifications are acknowledged. The acknowledgement body may contain acknowledged_by for compatibility, but the backend ignores caller-supplied identity and records the authenticated organizer role.
+
+## Scope and non-goals
+
+- There is no /api/v1 namespace, UUID contract, interactions callback route, approval-request route, or WebSocket route in this Event Intelligence API.
+- Event dispatch and room-change routes persist workflow records; they do not send real calls or SMS.
+- The event data is synthetic. The API and mock communications flow are a hackathon MVP, not a production notification platform.
+- Other core voice, action, and call endpoints are documented by the running FastAPI OpenAPI page at /docs.

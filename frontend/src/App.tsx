@@ -1,6 +1,8 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
+import EventOperations from './EventOperations'
+import Notifications from './Notifications'
 import {
   API_BASE_URL,
   getCalls,
@@ -16,10 +18,12 @@ import {
 
 type Page =
   | 'Overview'
+  | 'Event Intelligence'
   | 'Incidents'
   | 'Live calls'
   | 'Approvals'
   | 'Room changes'
+  | 'Notifications'
   | 'AI Tester'
   | 'Action Queue'
 
@@ -41,6 +45,8 @@ type ActionExecution = {
 }
 
 type DashboardAction = ActionRecord & {
+  team?: string
+  team_name?: string
   execution?: ActionExecution | null
 }
 
@@ -55,6 +61,7 @@ type Incident = {
     | 'Calling'
     | 'Awaiting approval'
     | 'Resolved'
+    | 'Unknown'
   action: string
   timeline: string[]
 }
@@ -74,10 +81,12 @@ type CallStatus = 'Calling' | 'Connected' | 'Waiting' | 'Queued'
 
 const navigation: Page[] = [
   'Overview',
+  'Event Intelligence',
   'Incidents',
   'Live calls',
   'Approvals',
   'Room changes',
+  'Notifications',
   'AI Tester',
   'Action Queue',
 ]
@@ -97,7 +106,9 @@ const callStatuses: CallStatus[] = [
 ]
 
 function App() {
-  const [activePage, setActivePage] = useState<Page>('Overview')
+  const [organizerToken, setOrganizerToken] = useState('')
+  const participantIdempotencyKeys = useRef(new Map<string, string>())
+  const [activePage, setActivePage] = useState<Page>('Event Intelligence')
 
   const [calls, setCalls] = useState<DetailedCall[]>([])
   const [callsLoading, setCallsLoading] = useState(false)
@@ -139,33 +150,20 @@ function App() {
   const [responsesLoading, setResponsesLoading] = useState(false)
   const [responsesError, setResponsesError] = useState('')
 
-  const [approvals, setApprovals] = useState([
-    {
-      id: 1,
-      team: 'Team 12',
-      request: 'Additional space required',
-      room: 'Room 301',
-      status: 'Pending',
-    },
-    {
-      id: 2,
-      team: 'Team 08',
-      request: 'Room change requested',
-      room: 'Room 204',
-      status: 'Pending',
-    },
-  ])
-
   const [roomChanges, setRoomChanges] = useState<(RoomChange & { id: string })[]>([])
   const [roomChangesLoading, setRoomChangesLoading] = useState(false)
   const [roomChangesError, setRoomChangesError] = useState('')
+  const roomChangeInFlightRef = useRef<Set<string>>(new Set())
+  const [roomChangeUpdatingIds, setRoomChangeUpdatingIds] = useState<Set<string>>(
+    () => new Set(),
+  )
 
   async function loadCalls() {
     setCallsLoading(true)
     setCallsError('')
 
     try {
-      const data = await getCalls()
+      const data = await getCalls(organizerToken)
       setCalls(data)
     } catch (error) {
       setCallsError(
@@ -181,7 +179,7 @@ function App() {
     setActionsError('')
 
     try {
-      const data = await getActions()
+      const data = await getActions(organizerToken)
       setActions(data)
     } catch (error) {
       setActionsError(
@@ -197,14 +195,55 @@ function App() {
     setIncidentsError('')
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/incidents`)
-      const data = await response.json()
+      const [legacyResponse, eventResponse] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/incidents`),
+        fetch(`${API_BASE_URL}/api/event/incidents`, {
+          headers: { 'X-Organizer-Token': organizerToken.trim() },
+        }),
+      ])
+      const [legacyData, eventData] = await Promise.all([
+        legacyResponse.json(),
+        eventResponse.json(),
+      ])
 
-      if (!response.ok) {
-        throw new Error(data.detail || 'Could not load incidents')
+      if (!legacyResponse.ok) {
+        throw new Error(legacyData.detail || 'Could not load legacy incidents')
+      }
+      if (!eventResponse.ok) {
+        throw new Error(eventData.detail || 'Could not load event incidents')
       }
 
-      setIncidents(data)
+      const eventIncidents: Incident[] = eventData.map((item: {
+        id: string
+        kind: string
+        team_name: string
+        priority: number
+        status: string
+        description: string
+        timeline?: Array<{ event: string; at?: string; status?: string }>
+      }) => ({
+        id: item.id,
+        type: item.kind.replaceAll('_', ' '),
+        team: item.team_name,
+        priority: item.priority <= 2 ? 'High' : item.priority === 3 ? 'Medium' : 'Low',
+        status: item.status === 'arrived' || item.status === 'resolved'
+          ? 'Resolved'
+          : item.status === 'open'
+            ? 'Detected'
+            : item.status === 'contact_pending'
+              ? 'Calling'
+              : item.status === 'needs_help' || item.status === 'needs_clarification'
+                ? 'Awaiting approval'
+                : item.status === 'eta_received'
+                  ? 'Decided'
+                  : 'Unknown',
+        action: item.description,
+        timeline: (item.timeline || []).map((entry) =>
+          `${entry.event.replaceAll('_', ' ')}${entry.status ? ` · ${entry.status}` : ''}${entry.at ? ` · ${new Date(entry.at).toLocaleString()}` : ''}`
+        ),
+      }))
+
+      setIncidents([...eventIncidents, ...legacyData])
     } catch (error) {
       setIncidentsError(
         error instanceof Error ? error.message : 'Could not load incidents'
@@ -219,14 +258,39 @@ function App() {
     setRoomChangesError('')
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/room-changes`)
+      const [response, eventResponse] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/room-changes`, {
+          headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
+        }),
+        organizerToken
+          ? fetch(`${API_BASE_URL}/api/event/room-changes`, {
+              headers: { 'X-Organizer-Token': organizerToken },
+            })
+          : Promise.resolve(null),
+      ])
       const data = await response.json()
+      const eventData = eventResponse ? await eventResponse.json() : []
 
       if (!response.ok) {
         throw new Error(data.detail || 'Could not load room changes')
       }
+      if (eventResponse && !eventResponse.ok) {
+        throw new Error(eventData.detail || 'Could not load event room changes')
+      }
 
-      setRoomChanges(data)
+      const eventRows = eventData.flatMap((change: {
+        id: string
+        old_room: string
+        new_room: string
+        dispatches: Array<{ id: string; team_name: string; status: string }>
+      }) => change.dispatches.map((dispatch) => ({
+        id: `event:${change.id}:${dispatch.id}`,
+        team: dispatch.team_name,
+        current: change.old_room,
+        requested: change.new_room,
+        status: dispatch.status === 'acknowledged' ? 'Completed' : 'Notification sent',
+      })))
+      setRoomChanges([...eventRows, ...data])
     } catch (error) {
       setRoomChangesError(
         error instanceof Error ? error.message : 'Could not load room changes'
@@ -237,6 +301,11 @@ function App() {
   }
 
   async function advanceRoomChange(id: string, status: RoomChange['status']) {
+    // A ref closes the same-render double-click window. A Set in state tracks
+    // each card independently so overlapping saves cannot unlock one another.
+    if (roomChangeInFlightRef.current.has(id)) return
+    roomChangeInFlightRef.current.add(id)
+    setRoomChangeUpdatingIds((previous) => new Set(previous).add(id))
     setRoomChangesError('')
 
     try {
@@ -244,7 +313,10 @@ function App() {
         `${API_BASE_URL}/api/room-changes/${encodeURIComponent(id)}/status`,
         {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+          },
           body: JSON.stringify({ status }),
         }
       )
@@ -259,6 +331,13 @@ function App() {
       setRoomChangesError(
         error instanceof Error ? error.message : 'Could not update room change'
       )
+    } finally {
+      roomChangeInFlightRef.current.delete(id)
+      setRoomChangeUpdatingIds((previous) => {
+        const next = new Set(previous)
+        next.delete(id)
+        return next
+      })
     }
   }
 
@@ -274,7 +353,10 @@ function App() {
         `${API_BASE_URL}/api/actions/${encodeURIComponent(actionId)}/status`,
         {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+          },
           body: JSON.stringify({ status }),
         }
       )
@@ -330,7 +412,10 @@ function App() {
         `${API_BASE_URL}/api/actions/${encodeURIComponent(action.id)}/execute`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+          },
           body: JSON.stringify(requestBody),
         }
       )
@@ -352,9 +437,9 @@ function App() {
   }
 
   useEffect(() => {
-    loadCalls()
-    loadIncidents()
-    loadRoomChanges()
+    void loadCalls()
+    void loadRoomChanges()
+    void loadActions()
   }, [])
 
   useEffect(() => {
@@ -374,9 +459,15 @@ function App() {
       loadParticipantResponses()
     }
 
-    if (activePage === 'Action Queue') {
+    if (activePage === 'Approvals' || activePage === 'Action Queue') {
       loadActions()
     }
+  }, [activePage, organizerToken])
+
+  useEffect(() => {
+    if (activePage !== 'Action Queue' && activePage !== 'Approvals') return
+    const interval = window.setInterval(() => void loadActions(), 8000)
+    return () => window.clearInterval(interval)
   }, [activePage])
 
   async function handleCreateCall(
@@ -390,7 +481,8 @@ function App() {
     try {
       const result = await createOutboundCall(
         phoneNumber,
-        participantName
+        participantName,
+        organizerToken
       )
       setCallResult(result)
 
@@ -416,7 +508,7 @@ function App() {
     setResponsesError('')
 
     try {
-      const data = await getParticipantResponses()
+      const data = await getParticipantResponses(organizerToken)
       setParticipantResponses(data)
     } catch (error) {
       setResponsesError(
@@ -438,7 +530,17 @@ function App() {
     setAiResult(null)
 
     try {
-      const result = await analyzeParticipantResponse(aiMessage)
+      const messageKey = aiMessage.trim().toLowerCase()
+      let idempotencyKey = participantIdempotencyKeys.current.get(messageKey)
+      if (!idempotencyKey) {
+        idempotencyKey = crypto.randomUUID()
+        participantIdempotencyKeys.current.set(messageKey, idempotencyKey)
+      }
+      const result = await analyzeParticipantResponse(
+        aiMessage,
+        organizerToken,
+        idempotencyKey
+      )
       setAiResult(result)
       await loadParticipantResponses()
       await loadActions()
@@ -451,17 +553,6 @@ function App() {
     } finally {
       setAiLoading(false)
     }
-  }
-
-  function updateApproval(
-    id: number,
-    status: 'Approved' | 'Rejected'
-  ) {
-    setApprovals((previous) =>
-      previous.map((item) =>
-        item.id === id ? { ...item, status } : item
-      )
-    )
   }
 
   function getCallCount(status: CallStatus) {
@@ -477,20 +568,20 @@ function App() {
   )
 
   const cardClass =
-    'rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-sm'
+    'rounded-lg border border-slate-800 bg-slate-900 p-5'
 
   const buttonClass =
-    'rounded-lg bg-cyan-500 px-4 py-2 font-medium text-slate-950 hover:bg-cyan-400'
+    'rounded-md bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400'
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 md:flex">
+    <div className="ops-console min-h-screen bg-slate-950 text-slate-100 md:flex">
       <aside className="flex w-full flex-col border-r border-slate-800 bg-slate-900 p-5 md:min-h-screen md:w-64">
-        <div className="mb-10">
-          <h1 className="text-2xl font-bold text-cyan-400">
+        <div className="mb-8">
+          <h1 className="text-xl font-semibold text-slate-100">
             CampusConnect
           </h1>
-          <p className="mt-1 text-xs tracking-widest text-slate-400">
-            AUTONOMOUS EVENT OPERATIONS
+          <p className="mt-1 text-xs text-slate-400">
+            Organizer console
           </p>
         </div>
 
@@ -499,9 +590,9 @@ function App() {
             <button
               key={page}
               onClick={() => setActivePage(page)}
-              className={`rounded-lg px-4 py-3 text-left transition ${
+              className={`rounded-md px-3 py-2.5 text-left text-sm font-medium transition-colors ${
                 activePage === page
-                  ? 'bg-cyan-500/15 text-cyan-300'
+                  ? 'bg-slate-800 text-cyan-300'
                   : 'text-slate-400 hover:bg-slate-800 hover:text-white'
               }`}
             >
@@ -511,19 +602,19 @@ function App() {
         </nav>
 
         <div className="mt-auto hidden pt-10 text-xs text-slate-500 md:block">
-          CampusConnect v2 · Demo
+          CampusConnect · v2
         </div>
       </aside>
 
       <main className="min-w-0 flex-1 p-5 md:p-8">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <header className="console-header mb-6 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-sm text-slate-400">Event operations</p>
-            <h2 className="mt-1 text-3xl font-bold">{activePage}</h2>
+            <p className="text-sm text-slate-400">Organizer console /</p>
+            <h2 className="mt-1 text-2xl font-semibold">{activePage}</h2>
           </div>
 
-          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-400">
-            System online · Demo
+          <span className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300">
+            Demo workspace
           </span>
         </header>
 
@@ -550,14 +641,14 @@ function App() {
                 [
                   'Pending approvals',
                   String(
-                    approvals.filter((a) => a.status === 'Pending').length
+                    actions.filter((action) => action.status.toLowerCase() === 'pending').length
                   ),
                 ],
                 ['Live calls', String(calls.length)],
               ].map(([label, value]) => (
                 <div className={cardClass} key={label}>
                   <p className="text-sm text-slate-400">{label}</p>
-                  <p className="mt-3 text-3xl font-bold text-cyan-300">
+                  <p className="mt-2 text-3xl font-semibold text-slate-100">
                     {value}
                   </p>
                 </div>
@@ -636,6 +727,12 @@ function App() {
               <div className="mt-5 flex flex-wrap gap-3">
                 <button
                   className={buttonClass}
+                  onClick={() => setActivePage('Event Intelligence')}
+                >
+                  Open Event Intelligence
+                </button>
+                <button
+                  className={buttonClass}
                   onClick={() => setActivePage('Live calls')}
                 >
                   View live calls
@@ -658,6 +755,9 @@ function App() {
             </section>
           </div>
         )}
+
+        {activePage === 'Notifications' && <Notifications organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
+        {activePage === 'Event Intelligence' && <EventOperations organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
@@ -1027,50 +1127,51 @@ function App() {
         {/* APPROVALS */}
         {activePage === 'Approvals' && (
           <section className={cardClass}>
-            <h3 className="text-lg font-semibold">
-              Organizer approvals
-            </h3>
-            <p className="mt-1 text-sm text-slate-400">
-              Review and respond to participant requests.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-semibold">Organizer approvals</h3>
+                <p className="mt-1 text-sm text-slate-400">
+                  Decisions are saved to the backend Action Queue and remain after refresh.
+                </p>
+              </div>
+              <button type="button" className={buttonClass} onClick={loadActions} disabled={actionsLoading}>
+                {actionsLoading ? 'Refreshing…' : 'Refresh approvals'}
+              </button>
+            </div>
 
-            <div className="mt-5 space-y-4">
-              {approvals.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-800 p-4"
-                >
-                  <div>
-                    <p className="font-semibold">{item.team}</p>
-                    <p className="mt-1 text-sm text-slate-400">
-                      {item.request} · {item.room}
-                    </p>
-                    <p className="mt-2 text-sm text-cyan-300">
-                      Status: {item.status}
-                    </p>
+            {actionsError && <p role="alert" className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{actionsError}</p>}
+            {actionUpdateError && <p role="alert" className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{actionUpdateError}</p>}
+            {!actionsLoading && actions.length === 0 && (
+              <p className="mt-4 rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
+                No approval requests yet. Use Event Intelligence to create a team-lead follow-up.
+              </p>
+            )}
+
+            <div className="mt-5 space-y-3">
+              {actions.map((item) => (
+                <article key={item.id} className="rounded-lg border border-slate-800 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-cyan-300">{item.id}</p>
+                      <p className="mt-1 text-sm capitalize text-slate-300">{item.type.replaceAll('_', ' ')}</p>
+                    </div>
+                    <span className="rounded-full bg-slate-800 px-3 py-1 text-xs text-cyan-300">{item.status}</span>
                   </div>
-
-                  {item.status === 'Pending' && (
-                    <div className="flex gap-2">
-                      <button
-                        className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium hover:bg-emerald-500"
-                        onClick={() =>
-                          updateApproval(item.id, 'Approved')
-                        }
-                      >
-                        Approve
+                  <p className="mt-3 text-sm text-slate-200">{item.description}</p>
+                  <p className="mt-2 text-xs text-slate-500">
+                    {item.team_name || item.team || 'Event operations'} · {item.created_at ? new Date(item.created_at).toLocaleString() : 'Time unavailable'}
+                  </p>
+                  {item.status.toLowerCase() === 'pending' && (
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button type="button" className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium hover:bg-emerald-500 disabled:opacity-50" disabled={actionUpdatingId === item.id} onClick={() => void handleActionStatusUpdate(item.id, 'Approved')}>
+                        {actionUpdatingId === item.id ? 'Saving…' : 'Approve'}
                       </button>
-                      <button
-                        className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium hover:bg-red-500"
-                        onClick={() =>
-                          updateApproval(item.id, 'Rejected')
-                        }
-                      >
-                        Reject
+                      <button type="button" className="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium hover:bg-red-500 disabled:opacity-50" disabled={actionUpdatingId === item.id} onClick={() => void handleActionStatusUpdate(item.id, 'Rejected')}>
+                        {actionUpdatingId === item.id ? 'Saving…' : 'Reject'}
                       </button>
                     </div>
                   )}
-                </div>
+                </article>
               ))}
             </div>
           </section>
@@ -1155,9 +1256,12 @@ function App() {
                       </div>
                     </div>
 
-                    {!isCompleted ? (
+                    {item.id.startsWith('event:') ? (
+                      <p className="mt-5 text-sm text-slate-400">Tracked in Event Intelligence · {isCompleted ? 'Acknowledged' : 'Awaiting team acknowledgement'}</p>
+                    ) : !isCompleted ? (
                       <button
                         className={`${buttonClass} mt-5`}
+                        disabled={item.id.startsWith('event:') || roomChangeUpdatingIds.has(item.id)}
                         onClick={() => {
                           const nextStage = roomStages[currentStage + 1]
                           if (nextStage) {
@@ -1165,11 +1269,11 @@ function App() {
                           }
                         }}
                       >
-                        {item.status === 'Pending approval' &&
-                          'Approve room change'}
-                        {item.status === 'Approved' &&
+                        {roomChangeUpdatingIds.has(item.id) ? 'Updating…' : item.status === 'Pending approval' ?
+                          'Approve room change' : null}
+                        {!roomChangeUpdatingIds.has(item.id) && item.status === 'Approved' &&
                           'Mark notification sent'}
-                        {item.status === 'Notification sent' &&
+                        {!roomChangeUpdatingIds.has(item.id) && item.status === 'Notification sent' &&
                           'Mark as completed'}
                       </button>
                     ) : (

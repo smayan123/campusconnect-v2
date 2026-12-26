@@ -1,72 +1,74 @@
 # CampusConnect v2 — Architecture
 
-## Design principles
+## Current implementation
 
-1. One modular FastAPI backend initially; do not split into microservices prematurely.
-2. PostgreSQL is the source of truth for events, incidents, dispatches, approvals, and audit history.
-3. The event watcher detects gaps; deterministic policy code ranks/prioritizes them.
-4. The LLM handles natural-language conversation and returns structured outcomes. It does not authorize restricted actions.
-5. Dispatch workflows are persisted and resumable after process restarts.
-6. Calls and messages require consent, channel availability, retry limits, and quiet-hour checks.
-7. High-impact actions require an organizer approval recorded in the application.
+CampusConnect is currently a single FastAPI application with a React/TypeScript dashboard. Persistent state is stored in SQLite. The current demo is intentionally synthetic and uses simulated participant responses and mock action execution.
 
-## Logical components
+| Component | Implemented responsibility |
+|---|---|
+| FastAPI application | Core call, voice, action, and event routes |
+| SQLite | Persist calls, actions, teams, incidents, dispatches, and room changes |
+| Event Intelligence router | Incident and dispatch workflows, response timelines, room-change fan-out |
+| React/Vite dashboard | Event operations, AI tester, action queue, and organizer controls |
+| Twilio webhook validation | Validate inbound voice callbacks using the configured auth token and public URL |
+| Mock action execution | Persist simulated outcomes without dialing a phone number |
 
-### Backend & Event Intelligence — Member 1
-- Event and participant APIs
-- PostgreSQL schema and migrations
-- Event watcher and incident detection
-- Deterministic decision/policy engine
-- Dispatch workflow state machine
-- Approval and audit APIs
-- Worker/scheduler and WebSocket event publishing
+There is currently no PostgreSQL/SQLAlchemy persistence layer, independent scheduler or worker, or WebSocket event stream. Do not design frontend/backend integration around those unimplemented components.
 
-### AI Voice & Frontend — Member 2
-- Twilio voice/messaging integration
-- Conversation Relay / Agent Connect adapter, subject to account and region support
-- LLM conversation handler and structured tool results
-- Call lifecycle callbacks and conversation summaries
-- React Ops Board and organizer approval interface
-- Realtime dashboard client
+## Event Intelligence workflow
 
-## Scenario A — Team 12 multi-party dispatch
+### Missing participant
 
-1. Watcher detects a team below its configured minimum size.
-2. Create an incident with a stable incident ID and idempotency key.
-3. Policy engine selects the participant to contact and allowed contact method.
-4. Dispatch worker requests an outbound interaction.
-5. Conversation handler returns a structured outcome (for example, delayed with ETA).
-6. Backend validates and persists the outcome.
-7. Dispatch state advances and the team lead is contacted.
-8. If holding a judging slot is proposed, pause for organizer approval.
-9. Record approval/rejection, notify relevant parties, and close or escalate the incident.
+1. Organizer loads the synthetic demo teams.
+2. The dashboard creates an incident for a team or participant.
+3. The dispatch endpoint creates one persisted dispatch per incident, or reuses an existing one. SQLite BEGIN IMMEDIATE serializes duplicate requests across workers.
+4. The organizer records a simulated participant response (ETA, arrived, or needs help).
+5. Dispatch and incident statuses and timelines are updated together.
+6. A team-lead follow-up can be created as an idempotent Pending Action Queue item. Organizer approval is required before the separate action workflow can proceed.
 
-## Scenario B — Room-change fan-out
+### Dispatch idempotency and expiry
 
-1. Organizer changes a room assignment through an authenticated API.
-2. Persist the change and create a room-change incident in the same transaction where practical.
-3. Find affected teams and order them by presentation time/urgency.
-4. Create one dispatch item per team.
-5. Worker sends notifications through configured, available channels.
-6. Track sent/delivered/failed/acknowledged states and bounded retries.
-7. Escalate unresolved notifications and update the Ops Board in realtime.
+- queued dispatches expire after 900 seconds by default if no participant response is recorded.
+- eta_received dispatches expire after the reported ETA plus a 300-second grace period by default.
+- Expiry is checked inside the same write transaction as a subsequent dispatch retry. The old record remains in history with status expired; a new dispatch may then be created.
+- needs_help and needs_clarification remain unresolved until organizer action and are not automatically expired.
+- arrived, closed, and resolved are terminal.
 
-## Runtime processes
+The defaults can be changed with EVENT_DISPATCH_QUEUE_TTL_SECONDS and EVENT_DISPATCH_ETA_GRACE_SECONDS.
 
-- API process: FastAPI HTTP endpoints and WebSocket connections.
-- Worker process: watcher/scheduler and dispatch queue processing.
-- PostgreSQL: persistent application and workflow state.
+### Room change
 
-For local MVP development, the worker queue can be PostgreSQL-backed. Add Redis or a dedicated broker only if testing demonstrates a need.
+1. Organizer creates a room change.
+2. The backend finds the affected teams in the old room and orders the notifications by presentation time.
+3. One persisted notification record is created per affected team.
+4. An organizer acknowledges each notification.
+5. The room assignment is applied only once all selected notifications have been acknowledged. A stale acknowledgement cannot overwrite a newer room assignment.
 
-## Safety and reliability
+## Authorization and data handling
 
-- Never store real credentials in the repository.
-- Use synthetic records for the simulated event.
-- Call only consenting test participants.
-- Disclose that the caller is an automated assistant.
-- Apply quiet hours, opt-out checks, retry budgets, and rate limits.
-- Do not release a judging slot or make another high-impact change without organizer approval.
-- Use idempotency keys for incident creation and outbound dispatch requests.
-- Store state transitions and approvals in an audit log.
-- Treat call transcripts and LLM outputs as untrusted input; validate against server-side rules.
+- Every /api/event route, including GET routes, requires X-Organizer-Token.
+- The backend compares this header to CAMPUSCONNECT_ORGANIZER_TOKEN using constant-time comparison.
+- Missing server configuration fails closed with HTTP 503; missing or invalid request credentials return HTTP 401.
+- The dashboard keeps the token in component memory and sends it as a request header. It must not be exposed through a client-side build-time environment variable.
+- Inbound Twilio voice callbacks validate X-Twilio-Signature; mock mode does not disable validation.
+- Demo participant and team records are synthetic. Do not load production contact records into this MVP.
+
+## Future work — not implemented
+
+These are roadmap items, not existing runtime capabilities:
+
+- A monitored event watcher that detects check-in gaps and schedule/room conflicts automatically.
+- A durable background job runner for outbound dispatches, retries, deadlines, and delivery callbacks.
+- Real voice/SMS delivery with verified consent, opt-out handling, quiet hours, retry budgets, and monitoring.
+- WebSocket or server-sent-event updates for the operations dashboard.
+- A production database and migration strategy if SQLite no longer meets deployment needs.
+- Deployment-level authentication, role management, secret rotation, backups, and operational observability.
+
+## Safety principles
+
+- Use synthetic participants by default.
+- Keep secrets out of source control.
+- Require organizer approval for high-impact actions.
+- Treat participant messages and model-produced values as untrusted input.
+- Never mark a workflow resolved without persisting the corresponding state transition.
+- Do not enable real-world contact until consent, opt-out, quiet-hour, rate-limit, and failure-handling controls are in place.
