@@ -110,7 +110,7 @@ def process_participant_response(message: str) -> dict:
     help_phrases = [
         "cannot find", "can't find", "cannot locate", "can't locate",
         "where is", "guide me", "need help", "help me", "lost",
-        "stuck", "problem", "issue",
+        "stuck", "problem", "issue", "locked", "locked out", "cannot get in", "can’t get in", "can't get in", "access denied", "door will not open",
     ]
     # Negated reassurance ("no problem", "not an issue") is not a help
     # request. Strip those phrases before matching positive help signals.
