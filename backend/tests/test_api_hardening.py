@@ -420,3 +420,45 @@ def test_event_api_rate_limit_returns_429_with_retry_after(client, monkeypatch):
     assert int(third.headers["Retry-After"]) >= 1
     assert third.headers["X-Request-ID"]
     main._EVENT_RATE_LIMITS.clear()
+
+
+def test_participant_response_idempotency_replays_without_duplicate_actions(
+    client,
+):
+    headers = {"Idempotency-Key": "participant-message-001"}
+    payload = {"message": "I need help finding Room 301"}
+
+    first = client.post("/api/participant-response", json=payload, headers=headers)
+    second = client.post("/api/participant-response", json=payload, headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    assert len(first.json()["actions"]) == 1
+    assert len(main.get_actions()) == 1
+    assert len(main.get_incident_records()) == 1
+
+
+def test_legacy_mutation_requires_organizer_token_in_production(
+    client, monkeypatch
+):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "organizer-secret")
+    action = main.create_action(
+        action_type="team_notification",
+        description="Notify team.",
+        original_message="Please notify my team.",
+    )
+
+    missing = client.patch(
+        f"/api/actions/{action['id']}/status",
+        json={"status": "Approved"},
+    )
+    assert missing.status_code == 401
+
+    authorized = client.patch(
+        f"/api/actions/{action['id']}/status",
+        json={"status": "Approved"},
+        headers={"X-Organizer-Token": "organizer-secret"},
+    )
+    assert authorized.status_code == 200
