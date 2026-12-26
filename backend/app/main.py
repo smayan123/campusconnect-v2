@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
 import sqlite3
+from uuid import uuid4
 from pathlib import Path
 from typing import Literal
 
@@ -381,36 +382,15 @@ def create_late_arrival_dispatch(analysis: dict):
 
 
 def next_action_id():
-    highest_number = 0
-    for action in ACTIONS:
-        try:
-            number = int(action["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"ACTION-{highest_number + 1:03d}"
+    return f"ACTION-{uuid4().hex}"
 
 
 def next_incident_id():
-    highest_number = 0
-    for incident in get_incident_records():
-        try:
-            number = int(incident["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"INC-{highest_number + 1:03d}"
+    return f"INC-{uuid4().hex}"
 
 
 def next_room_change_id():
-    highest_number = 0
-    for item in get_room_change_records():
-        try:
-            number = int(item["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"ROOM-{highest_number + 1:03d}"
+    return f"ROOM-{uuid4().hex}"
 
 
 # Load previously saved records whenever the API starts.
@@ -618,6 +598,9 @@ def create_room_change(data: RoomChangeCreate):
             detail="Team, current room, and requested room are required.",
         )
 
+    if data.status != "Pending approval":
+        raise HTTPException(status_code=400, detail="New room changes require approval.")
+
     now = utc_now()
     room_change = {
         "id": next_room_change_id(),
@@ -644,6 +627,15 @@ def update_room_change_status(
     )
     if room_change is None:
         raise HTTPException(status_code=404, detail="Room change not found.")
+
+    transitions = {
+        "Pending approval": ["Approved"],
+        "Approved": ["Notification sent"],
+        "Notification sent": ["Completed"],
+        "Completed": [],
+    }
+    if data.status not in transitions.get(room_change["status"], []):
+        raise HTTPException(status_code=400, detail="Invalid room change transition.")
 
     room_change["status"] = data.status
     room_change["updated_at"] = utc_now()
@@ -790,6 +782,8 @@ def execute_action(action_id: str, data: ExecuteActionRequest):
         "real_world_action_performed": bool(call_result and call_result["mode"] == "twilio"),
     }
 
+    action["status"] = "Completed"
+    action["status_history"].append({"status": "Completed", "timestamp": now})
     action["execution"] = execution_record
     action["execution_history"].append(execution_record)
     action["updated_at"] = now
