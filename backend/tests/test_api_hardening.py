@@ -60,6 +60,31 @@ def test_execute_endpoint_consumes_payload_and_creates_unique_mock_call(
     assert main.find_call_by_sid(call["call_sid"])["name"] == "Asha Rao"
 
 
+def test_simulation_completes_action_and_blocks_duplicate_execution(client):
+    action = main.create_action(
+        action_type="team_notification",
+        description="Notify the participant's team.",
+        original_message="Please notify my team.",
+    )
+    main.update_action_status(
+        action["id"], main.ActionStatusUpdate(status="Approved")
+    )
+
+    response = client.post(f"/api/actions/{action['id']}/execute", json={})
+
+    assert response.status_code == 200
+    persisted = main.get_action(action["id"])
+    assert persisted["status"] == "Completed"
+    assert persisted["execution"]["success"] is True
+    assert [
+        item["status"] for item in persisted["status_history"]
+    ] == ["Pending", "Approved", "Executing", "Completed"]
+
+    duplicate = client.post(f"/api/actions/{action['id']}/execute", json={})
+    assert duplicate.status_code == 409
+    assert main.get_action(action["id"])["status"] == "Completed"
+
+
 def test_execute_endpoint_rejects_real_call_confirmation_without_claiming(
     client,
 ):
