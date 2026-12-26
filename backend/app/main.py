@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager, contextmanager
 from collections import deque
 from contextvars import ContextVar
 import anyio
+import hashlib
+import secrets
 import json
 import logging
 import os
@@ -14,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Form, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
@@ -30,6 +32,38 @@ from app.twilio_service import MOCK_CALLS, start_outbound_call
 from app import event_intelligence
 
 event_intelligence_router = event_intelligence.router
+
+
+def require_organizer_token(
+    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
+) -> str:
+    """Protect legacy state-changing APIs in deployed environments."""
+    expected = os.getenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "").strip()
+    environment = os.getenv("APP_ENV", "development").lower()
+    if not expected:
+        if environment in {"production", "prod"}:
+            raise HTTPException(
+                status_code=503,
+                detail="Organizer authentication is not configured.",
+            )
+        return "development"
+    if not x_organizer_token or not secrets.compare_digest(
+        x_organizer_token, expected
+    ):
+        raise HTTPException(status_code=401, detail="A valid organizer token is required.")
+    return "organizer"
+
+
+def find_voice_outcome_by_idempotency_key(idempotency_key: str) -> dict | None:
+    with get_db_connection() as connection:
+        rows = connection.execute(
+            "SELECT data FROM voice_outcomes ORDER BY id DESC"
+        ).fetchall()
+    for row in rows:
+        outcome = json.loads(row["data"])
+        if outcome.get("idempotency_key") == idempotency_key:
+            return outcome
+    return None
 
 
 _request_id_context: ContextVar[str] = ContextVar("request_id", default="-")
@@ -946,7 +980,10 @@ def get_room_changes(
 
 
 @app.post("/api/room-changes")
-def create_room_change(data: RoomChangeCreate):
+def create_room_change(
+    data: RoomChangeCreate,
+    _: str = Depends(require_organizer_token),
+):
     if not data.team.strip() or not data.current.strip() or not data.requested.strip():
         raise HTTPException(
             status_code=400,
@@ -971,6 +1008,7 @@ def create_room_change(data: RoomChangeCreate):
 def update_room_change_status(
     room_change_id: str,
     data: RoomChangeUpdate,
+    _: str = Depends(require_organizer_token),
 ):
     room_changes = get_room_change_records()
     room_change = next(
@@ -1003,6 +1041,7 @@ def get_action(action_id: str):
 def update_action_status(
     action_id: str,
     data: ActionStatusUpdate,
+    _: str = Depends(require_organizer_token),
 ):
     # BEGIN IMMEDIATE serializes the read/check/write across request threads
     # and server workers. This also finds event follow-ups without a prior GET.
@@ -1123,6 +1162,7 @@ def _fail_action_execution(
 def execute_action(
     action_id: str,
     data: ActionExecuteRequest | None = None,
+    _: str = Depends(require_organizer_token),
 ):
     data = data or ActionExecuteRequest()
     logger.info("Action execution requested", extra={"action_id": action_id})
@@ -1279,7 +1319,10 @@ def execute_action(
 
 
 @app.post("/api/calls/outbound")
-def create_outbound_call(data: OutboundCallRequest):
+def create_outbound_call(
+    data: OutboundCallRequest,
+    _: str = Depends(require_organizer_token),
+):
     if not MOCK_CALLS:
         raise HTTPException(status_code=409, detail="Direct real calls are disabled. Create and approve an Action Queue item first.")
     result = start_outbound_call(
@@ -1308,7 +1351,25 @@ def create_outbound_call(data: OutboundCallRequest):
 
 
 @app.post("/api/participant-response")
-def participant_response(data: ParticipantMessage):
+def participant_response(
+    data: ParticipantMessage,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    _: str = Depends(require_organizer_token),
+):
+    if not idempotency_key:
+        if os.getenv("APP_ENV", "development").lower() in {"production", "prod"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Idempotency-Key is required for participant submissions.",
+            )
+        idempotency_key = "dev:" + hashlib.sha256(
+            data.message.strip().casefold().encode("utf-8")
+        ).hexdigest()
+
+    existing = find_voice_outcome_by_idempotency_key(idempotency_key)
+    if existing is not None:
+        return existing
+
     result = process_participant_response(data.message)
 
     if result.get("intent") == "unknown":
@@ -1322,6 +1383,7 @@ def participant_response(data: ParticipantMessage):
     saved_result = {
         **result,
         "actions": generated_actions,
+        "idempotency_key": idempotency_key,
     }
     save_voice_outcome(saved_result)
 
