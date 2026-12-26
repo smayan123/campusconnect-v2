@@ -114,7 +114,8 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
   const [oldRoom, setOldRoom] = useState('A-204')
   const [newRoom, setNewRoom] = useState('C-301')
-  const [selectedRoomTeam, setSelectedRoomTeam] = useState('')
+  const [roomScope, setRoomScope] = useState<'all' | 'selected' | 'none'>('all')
+  const [selectedRoomTeams, setSelectedRoomTeams] = useState<string[]>([])
 
   const eventRequest = useCallback(
     <T,>(path: string, init?: RequestInit) =>
@@ -309,11 +310,14 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
           old_room: oldRoom.trim(),
           new_room: newRoom.trim(),
           reason: 'Organizer room update',
-          affected_team_ids: [selectedRoomTeam],
+          ...(roomScope === 'all' ? {} : {
+            affected_team_ids: roomScope === 'none' ? [] : selectedRoomTeams.filter(id => teamsInOldRoom.some(team => team.id === id)),
+          }),
         }),
       })
       await refresh()
-      setNotice('Exclusive room change created and sorted by presentation time.')
+      setSelectedRoomTeams([])
+      setNotice('Room change saved. Pending notifications require acknowledgement.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create room change')
     } finally {
@@ -521,27 +525,42 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         <div className="mb-4">
           <h3 className="text-lg font-semibold">Room changes</h3>
           <p className="mt-1 text-sm text-slate-400">
-            Move one team to an unoccupied room for the entire event. The move completes after acknowledgement.
+            Choose which teams in the old room are affected. Notifications are queued for acknowledgement; no calls or SMS are sent.
           </p>
         </div>
         <form onSubmit={createRoomChange} className="grid gap-3 md:grid-cols-2">
           <label className="text-sm text-slate-300">
             Current room
-            <input className={fieldClass} value={oldRoom} onChange={(event) => setOldRoom(event.target.value)} required />
+            <input className={fieldClass} value={oldRoom} onChange={(event) => { setOldRoom(event.target.value); setSelectedRoomTeams([]) }} required />
           </label>
           <label className="text-sm text-slate-300">
             New room
             <input className={fieldClass} value={newRoom} onChange={(event) => setNewRoom(event.target.value)} required />
           </label>
           <label className="text-sm text-slate-300">
-            Team to move
-            <select className={fieldClass} value={selectedRoomTeam} onChange={(event) => setSelectedRoomTeam(event.target.value)} required>
-              <option value="">Select team</option>
-              {teamsInOldRoom.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+            Affected teams
+            <select className={fieldClass} value={roomScope} onChange={(event) => setRoomScope(event.target.value as 'all' | 'selected' | 'none')}>
+              <option value="all">All teams in current room</option>
+              <option value="selected">Choose teams</option>
+              <option value="none">No teams</option>
             </select>
           </label>
+          {roomScope === 'selected' && (
+            <fieldset className="space-y-2 text-sm text-slate-300">
+              <legend>Select teams to notify</legend>
+              {teamsInOldRoom.length === 0 && <p>No teams in this room.</p>}
+              {teamsInOldRoom.map(team => (
+                <label key={team.id} className="flex items-center gap-2">
+                  <input type="checkbox" checked={selectedRoomTeams.includes(team.id)}
+                    onChange={event => setSelectedRoomTeams(previous => event.target.checked
+                      ? [...previous, team.id] : previous.filter(id => id !== team.id))} />
+                  {team.name}
+                </label>
+              ))}
+            </fieldset>
+          )}
           <div className="md:col-span-2">
-            <button type="submit" className={buttonClass} disabled={saving || !oldRoom.trim() || !newRoom.trim() || !teamsInOldRoom.some((team) => team.id === selectedRoomTeam)}>
+            <button type="submit" className={buttonClass} disabled={saving || !oldRoom.trim() || !newRoom.trim() || (roomScope === 'selected' && !selectedRoomTeams.some(id => teamsInOldRoom.some(team => team.id === id)))}>
               Create room change
             </button>
           </div>

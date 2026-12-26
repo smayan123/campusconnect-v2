@@ -399,10 +399,9 @@ function App() {
   }
 
   useEffect(() => {
-    loadCalls()
-    loadIncidents()
-    loadRoomChanges()
-    loadActions()
+    void loadCalls()
+    void loadRoomChanges()
+    void loadActions()
   }, [])
 
   useEffect(() => {
@@ -425,6 +424,12 @@ function App() {
     if (activePage === 'Approvals' || activePage === 'Action Queue') {
       loadActions()
     }
+  }, [activePage, organizerToken])
+
+  useEffect(() => {
+    if (activePage !== 'Action Queue' && activePage !== 'Approvals') return
+    const interval = window.setInterval(() => void loadActions(), 8000)
+    return () => window.clearInterval(interval)
   }, [activePage])
 
   async function handleCreateCall(
