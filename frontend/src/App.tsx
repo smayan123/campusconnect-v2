@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import EventOperations from './EventOperations'
+import Notifications from './Notifications'
 import {
   API_BASE_URL,
   getCalls,
@@ -22,6 +23,7 @@ type Page =
   | 'Live calls'
   | 'Approvals'
   | 'Room changes'
+  | 'Notifications'
   | 'AI Tester'
   | 'Action Queue'
 
@@ -84,6 +86,7 @@ const navigation: Page[] = [
   'Live calls',
   'Approvals',
   'Room changes',
+  'Notifications',
   'AI Tester',
   'Action Queue',
 ]
@@ -753,6 +756,7 @@ function App() {
           </div>
         )}
 
+        {activePage === 'Notifications' && <Notifications organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
         {activePage === 'Event Intelligence' && <EventOperations organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
 
         {/* INCIDENTS */}
