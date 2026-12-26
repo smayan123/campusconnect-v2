@@ -1,5 +1,5 @@
 
-from backend.app.ai.agent import process_participant_response
+from app.ai.agent import process_participant_response
 
 
 # Three sample CampusConnect participant conversations
@@ -41,3 +41,22 @@ def run_sample_conversations():
 
 if __name__ == "__main__":
     run_sample_conversations()
+
+
+def test_late_arrival():
+    result = process_participant_response(sample_conversations[0]["message"])
+    assert result["intent"] == "late_arrival"
+    assert result["eta_minutes"] == 20
+    assert result["available"] is True
+
+
+def test_not_attending():
+    result = process_participant_response(sample_conversations[1]["message"])
+    assert result["intent"] == "not_attending"
+    assert result["available"] is False
+
+
+def test_arrived():
+    result = process_participant_response(sample_conversations[2]["message"])
+    assert result["intent"] == "arrived"
+    assert result["available"] is True

@@ -129,6 +129,11 @@ def process_participant_response(message: str) -> dict:
         "reaching",
         "on my way",
         "running late",
+        "minutes late",
+        "minute late",
+        "mins late",
+        "hours late",
+        "hour late",
         "be there",
         "get there",
     ]

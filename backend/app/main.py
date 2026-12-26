@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 import json
 import sqlite3
+from uuid import uuid4
 from pathlib import Path
 from typing import Literal
 
@@ -17,6 +18,7 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import start_outbound_call
+from app.attendance import router as attendance_router
 
 
 print("CAMPUSCONNECT MAIN.PY LOADED")
@@ -27,6 +29,8 @@ app = FastAPI(
     description="Backend API for CampusConnect event operations",
     version="1.2.0",
 )
+
+app.include_router(attendance_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -47,6 +51,12 @@ class ParticipantMessage(BaseModel):
 class OutboundCallRequest(BaseModel):
     to_number: str
     participant_name: str = "Participant"
+
+
+class ExecuteActionRequest(BaseModel):
+    to_number: str = ""
+    participant_name: str = "Participant"
+    confirm_real_call: bool = False
 
 
 class ActionStatusUpdate(BaseModel):
@@ -372,36 +382,15 @@ def create_late_arrival_dispatch(analysis: dict):
 
 
 def next_action_id():
-    highest_number = 0
-    for action in ACTIONS:
-        try:
-            number = int(action["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"ACTION-{highest_number + 1:03d}"
+    return f"ACTION-{uuid4().hex}"
 
 
 def next_incident_id():
-    highest_number = 0
-    for incident in get_incident_records():
-        try:
-            number = int(incident["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"INC-{highest_number + 1:03d}"
+    return f"INC-{uuid4().hex}"
 
 
 def next_room_change_id():
-    highest_number = 0
-    for item in get_room_change_records():
-        try:
-            number = int(item["id"].split("-")[-1])
-            highest_number = max(highest_number, number)
-        except (KeyError, ValueError, AttributeError):
-            continue
-    return f"ROOM-{highest_number + 1:03d}"
+    return f"ROOM-{uuid4().hex}"
 
 
 # Load previously saved records whenever the API starts.
@@ -572,7 +561,9 @@ def get_calls():
 
 @app.get("/api/voice/outcomes")
 def get_voice_outcomes():
-    return VOICE_OUTCOMES
+    with get_db_connection() as connection:
+        rows = connection.execute("SELECT data FROM voice_outcomes ORDER BY id").fetchall()
+    return [json.loads(row["data"]) for row in rows]
 
 
 @app.get("/api/voice/sessions")
@@ -607,6 +598,9 @@ def create_room_change(data: RoomChangeCreate):
             detail="Team, current room, and requested room are required.",
         )
 
+    if data.status != "Pending approval":
+        raise HTTPException(status_code=400, detail="New room changes require approval.")
+
     now = utc_now()
     room_change = {
         "id": next_room_change_id(),
@@ -633,6 +627,15 @@ def update_room_change_status(
     )
     if room_change is None:
         raise HTTPException(status_code=404, detail="Room change not found.")
+
+    transitions = {
+        "Pending approval": ["Approved"],
+        "Approved": ["Notification sent"],
+        "Notification sent": ["Completed"],
+        "Completed": [],
+    }
+    if data.status not in transitions.get(room_change["status"], []):
+        raise HTTPException(status_code=400, detail="Invalid room change transition.")
 
     room_change["status"] = data.status
     room_change["updated_at"] = utc_now()
@@ -698,7 +701,7 @@ def update_action_status(
 
 
 @app.post("/api/actions/{action_id}/execute")
-def execute_action(action_id: str):
+def execute_action(action_id: str, data: ExecuteActionRequest):
     action = next(
         (item for item in ACTIONS if item["id"] == action_id),
         None,
@@ -724,12 +727,27 @@ def execute_action(action_id: str):
 
     action_type = action["type"]
 
-    if action_type == "help_incident":
-        outcome = (
-            "Simulation successful: assistance request for "
-            f"{action.get('room_number') or 'an unspecified location'} "
-            "was prepared for the event operations team."
-        )
+    call_result = None
+    if action_type == "help_incident" and data.to_number:
+        from app.twilio_service import MOCK_CALLS
+        import re
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", data.to_number):
+            raise HTTPException(status_code=422, detail="Invalid international phone number")
+        if not MOCK_CALLS and not data.confirm_real_call:
+            raise HTTPException(status_code=409, detail="Real call confirmation required")
+        call_result = start_outbound_call(data.to_number, data.participant_name)
+        if not call_result.get("success"):
+            raise HTTPException(status_code=502, detail="Call could not be started")
+        now = utc_now()
+        call = {"id": call_result["call_sid"], "call_sid": call_result["call_sid"],
+                "name": data.participant_name, "team": action.get("team", "Not assigned"),
+                "status": "Calling" if call_result["mode"] == "twilio" else "Queued",
+                "phoneNumber": data.to_number, "createdAt": now, "mode": call_result["mode"]}
+        save_call(call)
+        CALLS.insert(0, call)
+        outcome = "Call queued (" + call_result["mode"] + ")."
+    elif action_type == "help_incident":
+        raise HTTPException(status_code=422, detail="Recipient number required")
     elif action_type == "team_notification":
         outcome = (
             "Simulation successful: a team notification was prepared "
@@ -754,15 +772,18 @@ def execute_action(action_id: str):
 
     now = utc_now()
     execution_record = {
-        "mode": "simulation",
-        "status": "simulated",
+        "mode": call_result["mode"] if call_result else "simulation",
+        "call_sid": call_result.get("call_sid") if call_result else None,
+        "status": "queued" if call_result else "simulated",
         "success": True,
         "message": outcome,
         "started_at": now,
         "completed_at": now,
-        "real_world_action_performed": False,
+        "real_world_action_performed": bool(call_result and call_result["mode"] == "twilio"),
     }
 
+    action["status"] = "Completed"
+    action["status_history"].append({"status": "Completed", "timestamp": now})
     action["execution"] = execution_record
     action["execution_history"].append(execution_record)
     action["updated_at"] = now
@@ -770,7 +791,7 @@ def execute_action(action_id: str):
 
     return {
         "success": True,
-        "message": "Action execution simulation completed.",
+        "message": "Action execution recorded.",
         "execution": execution_record,
         "action": action,
     }
@@ -791,7 +812,7 @@ def create_outbound_call(data: OutboundCallRequest):
             "id": call_id,
             "name": data.participant_name,
             "team": "Not assigned",
-            "status": "Calling" if result.get("mode") == "real" else "Queued",
+            "status": "Calling" if result.get("mode") == "twilio" else "Queued",
             "phoneNumber": data.to_number,
             "createdAt": now,
             "mode": result.get("mode", "unknown"),
