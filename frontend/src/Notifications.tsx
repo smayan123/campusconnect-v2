@@ -118,7 +118,7 @@ function Notifications({ organizerToken, setOrganizerToken }: {
     <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-900 p-5">
       <h2 className="text-xl font-semibold">Notifications</h2>
       <p className="text-sm text-slate-400">Team room updates and participant dispatch activity. Demo records do not confirm calls or SMS delivery.</p>
-      {!organizerToken.trim() && <label className="block text-sm">Organizer access token
+      {<label className="block text-sm">Organizer access token
         <input type="password" autoComplete="off" value={organizerToken} onChange={e => setOrganizerToken(e.target.value)}
           className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-950 p-2" />
       </label>}
