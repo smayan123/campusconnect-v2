@@ -255,14 +255,39 @@ function App() {
     setRoomChangesError('')
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/room-changes`)
+      const [response, eventResponse] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/room-changes`, {
+          headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
+        }),
+        organizerToken
+          ? fetch(`${API_BASE_URL}/api/event/room-changes`, {
+              headers: { 'X-Organizer-Token': organizerToken },
+            })
+          : Promise.resolve(null),
+      ])
       const data = await response.json()
+      const eventData = eventResponse ? await eventResponse.json() : []
 
       if (!response.ok) {
         throw new Error(data.detail || 'Could not load room changes')
       }
+      if (eventResponse && !eventResponse.ok) {
+        throw new Error(eventData.detail || 'Could not load event room changes')
+      }
 
-      setRoomChanges(data)
+      const eventRows = eventData.flatMap((change: {
+        id: string
+        old_room: string
+        new_room: string
+        dispatches: Array<{ id: string; team_name: string; status: string }>
+      }) => change.dispatches.map((dispatch) => ({
+        id: `event:${change.id}:${dispatch.id}`,
+        team: dispatch.team_name,
+        current: change.old_room,
+        requested: change.new_room,
+        status: dispatch.status === 'acknowledged' ? 'Completed' : 'Notification sent',
+      })))
+      setRoomChanges([...eventRows, ...data])
     } catch (error) {
       setRoomChangesError(
         error instanceof Error ? error.message : 'Could not load room changes'
@@ -325,7 +350,10 @@ function App() {
         `${API_BASE_URL}/api/actions/${encodeURIComponent(actionId)}/status`,
         {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+          },
           body: JSON.stringify({ status }),
         }
       )
@@ -381,7 +409,10 @@ function App() {
         `${API_BASE_URL}/api/actions/${encodeURIComponent(action.id)}/execute`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+          },
           body: JSON.stringify(requestBody),
         }
       )
@@ -1221,10 +1252,12 @@ function App() {
                       </div>
                     </div>
 
-                    {!isCompleted ? (
+                    {item.id.startsWith('event:') ? (
+                      <p className="mt-5 text-sm text-slate-400">Tracked in Event Intelligence · {isCompleted ? 'Acknowledged' : 'Awaiting team acknowledgement'}</p>
+                    ) : !isCompleted ? (
                       <button
                         className={`${buttonClass} mt-5`}
-                        disabled={roomChangeUpdatingIds.has(item.id)}
+                        disabled={item.id.startsWith('event:') || roomChangeUpdatingIds.has(item.id)}
                         onClick={() => {
                           const nextStage = roomStages[currentStage + 1]
                           if (nextStage) {
