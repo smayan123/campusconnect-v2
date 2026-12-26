@@ -68,15 +68,14 @@ def test_empty_room_change_target_is_not_all_teams(isolated_database):
     assert change["status"] == "completed"
 
 
-def test_omitted_room_change_targets_include_all_and_sort_by_presentation(isolated_database):
+def test_omitted_room_change_targets_all_teams_in_old_room(isolated_database):
     event.seed_demo()
     change = event.create_room_change(event.RoomChangeCreate(
         old_room="A-204",
         new_room="C-301",
     ))
-    assert [item["team_id"] for item in change["dispatches"]] == [
-        "TEAM-08", "TEAM-12", "TEAM-04"
-    ]
+    # The demo data assigns only Team 12 to A-204; unrelated rooms are not notified.
+    assert [item["team_id"] for item in change["dispatches"]] == ["TEAM-12"]
     assert change["status"] == "in_progress"
 
 
