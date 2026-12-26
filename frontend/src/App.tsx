@@ -104,6 +104,7 @@ const callStatuses: CallStatus[] = [
 
 function App() {
   const [organizerToken, setOrganizerToken] = useState('')
+  const participantIdempotencyKeys = useRef(new Map<string, string>())
   const [activePage, setActivePage] = useState<Page>('Event Intelligence')
 
   const [calls, setCalls] = useState<DetailedCall[]>([])
@@ -159,7 +160,7 @@ function App() {
     setCallsError('')
 
     try {
-      const data = await getCalls()
+      const data = await getCalls(organizerToken)
       setCalls(data)
     } catch (error) {
       setCallsError(
@@ -175,7 +176,7 @@ function App() {
     setActionsError('')
 
     try {
-      const data = await getActions()
+      const data = await getActions(organizerToken)
       setActions(data)
     } catch (error) {
       setActionsError(
@@ -284,7 +285,10 @@ function App() {
         `${API_BASE_URL}/api/room-changes/${encodeURIComponent(id)}/status`,
         {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+          },
           body: JSON.stringify({ status }),
         }
       )
@@ -443,7 +447,8 @@ function App() {
     try {
       const result = await createOutboundCall(
         phoneNumber,
-        participantName
+        participantName,
+        organizerToken
       )
       setCallResult(result)
 
@@ -469,7 +474,7 @@ function App() {
     setResponsesError('')
 
     try {
-      const data = await getParticipantResponses()
+      const data = await getParticipantResponses(organizerToken)
       setParticipantResponses(data)
     } catch (error) {
       setResponsesError(
@@ -491,7 +496,17 @@ function App() {
     setAiResult(null)
 
     try {
-      const result = await analyzeParticipantResponse(aiMessage)
+      const messageKey = aiMessage.trim().toLowerCase()
+      let idempotencyKey = participantIdempotencyKeys.current.get(messageKey)
+      if (!idempotencyKey) {
+        idempotencyKey = crypto.randomUUID()
+        participantIdempotencyKeys.current.set(messageKey, idempotencyKey)
+      }
+      const result = await analyzeParticipantResponse(
+        aiMessage,
+        organizerToken,
+        idempotencyKey
+      )
       setAiResult(result)
       await loadParticipantResponses()
       await loadActions()
