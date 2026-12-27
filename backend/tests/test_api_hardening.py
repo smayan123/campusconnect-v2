@@ -12,13 +12,14 @@ from app.ai.agent import process_participant_response
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    token = "test-organizer-token"
+    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", token)
     database_path = tmp_path / "api-hardening.db"
     monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
     monkeypatch.setattr(main, "DATABASE_PATH", database_path)
     event_intelligence.init_db()
     main.initialize_database()
-    return TestClient(main.app)
-
+    return TestClient(main.app, headers={"X-Organizer-Token": token})
 
 def _approved_help_action():
     action = main.create_action(
