@@ -46,7 +46,6 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       setRooms(roomData)
       setJudges(judgeData)
       setJudgeNames(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.name])))
-      setJudgeRooms(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.assigned_room || ''])))
       setEventDate(summaryData.config.event_start_date || '')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load event foundation')
@@ -88,7 +87,7 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       }, csrfToken)
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Could not save judge')
-      setNotice(`${data.name} assignment saved.`)
+      setNotice(`${data.name} name saved.`)
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save judge')
