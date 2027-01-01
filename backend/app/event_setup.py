@@ -53,6 +53,9 @@ def connect() -> sqlite3.Connection:
 def init_db() -> None:
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS event_teams (
+            id TEXT PRIMARY KEY, data TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS event_setup_config (
             config_id TEXT PRIMARY KEY CHECK(config_id = 'default'),
             data TEXT NOT NULL
