@@ -90,6 +90,70 @@ def test_zero_recipient_room_change_completes(isolated_database):
     assert change["total_teams"] == 0
 
 
+
+def test_room_changes_reserve_and_assign_exclusive_inventory_rooms(isolated_database, monkeypatch):
+    from app import event_setup
+
+    event_setup.seed_foundation()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="101",
+        new_room="216",
+        affected_team_ids=["TEAM-01"],
+    ))
+    assert change["total_teams"] == 1
+    assert change["status"] == "in_progress"
+
+    rooms = {room["room_number"]: room for room in event_setup._read_all("event_setup_rooms", "room_number")}
+    assert rooms["216"]["status"] == "reserved"
+    assert rooms["216"]["pending_change_id"] == change["id"]
+
+    with pytest.raises(HTTPException) as reserved:
+        event.create_room_change(event.RoomChangeCreate(
+            old_room="102",
+            new_room="216",
+            affected_team_ids=["TEAM-02"],
+        ))
+    assert reserved.value.status_code == 409
+
+    notification = change["dispatches"][0]
+    completed = event.acknowledge_room_change(
+        change["id"], notification["id"], event.AcknowledgeRequest(),
+    )
+    assert completed["status"] == "completed"
+    assert event.get_row("event_teams", "TEAM-01")["room"] == "216"
+
+    rooms = {room["room_number"]: room for room in event_setup._read_all("event_setup_rooms", "room_number")}
+    assert rooms["101"]["status"] == "available"
+    assert rooms["101"]["team_id"] is None
+    assert rooms["216"]["status"] == "assigned"
+    assert rooms["216"]["team_id"] == "TEAM-01"
+
+    with pytest.raises(HTTPException) as assigned:
+        event.create_room_change(event.RoomChangeCreate(
+            old_room="102",
+            new_room="216",
+            affected_team_ids=["TEAM-02"],
+        ))
+    assert assigned.value.status_code == 409
+
+
+def test_room_change_rejects_multiple_teams_for_one_destination(isolated_database):
+    from app import event_setup
+
+    event_setup.seed_foundation()
+    second_team = event.get_row("event_teams", "TEAM-02")
+    second_team["room"] = "101"
+    event.put("event_teams", "TEAM-02", second_team)
+
+    with pytest.raises(HTTPException) as error:
+        event.create_room_change(event.RoomChangeCreate(
+            old_room="101",
+            new_room="216",
+            affected_team_ids=["TEAM-01", "TEAM-02"],
+        ))
+    assert error.value.status_code == 422
+
+
 def test_concurrent_dispatch_responses_do_not_lose_updates(isolated_database):
     _, dispatch = _create_team12_incident()
 
