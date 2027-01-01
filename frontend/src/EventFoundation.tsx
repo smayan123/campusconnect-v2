@@ -19,6 +19,9 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
   const [summary, setSummary] = useState<SetupSummary | null>(null)
   const [rooms, setRooms] = useState<Room[]>([])
   const [judges, setJudges] = useState<Judge[]>([])
+  const [judgeNames, setJudgeNames] = useState<Record<string, string>>({})
+  const [judgeRooms, setJudgeRooms] = useState<Record<string, string>>({})
+  const [volunteerName, setVolunteerName] = useState('')
   const [eventDate, setEventDate] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -43,6 +46,8 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       setSummary(summaryData)
       setRooms(roomData)
       setJudges(judgeData)
+      setJudgeNames(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.name])))
+      setJudgeRooms(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.assigned_room || ''])))
       setEventDate(summaryData.config.event_start_date || '')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load event foundation')
@@ -65,6 +70,57 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not seed event foundation')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function saveJudge(judge: Judge) {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch(`/api/event/setup/judges/${encodeURIComponent(judge.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: (judgeNames[judge.id] || '').trim(),
+          assigned_room: judgeRooms[judge.id] || null,
+        }),
+      }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not save judge')
+      setNotice(`${data.name} assignment saved.`)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save judge')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function verifyJudge(judge: Judge, status: 'present' | 'absent') {
+    if (!volunteerName.trim()) {
+      setError('Enter the volunteer name before verifying judge attendance.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch(`/api/event/setup/judges/${encodeURIComponent(judge.id)}/check-in`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, verifier: volunteerName.trim() }),
+      }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not verify judge check-in')
+      setNotice(data.incident
+        ? `${judge.name} marked absent. No-show incident ${data.incident.id} added to the Incident Queue.`
+        : `${judge.name} marked present by ${volunteerName.trim()}.`)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not verify judge check-in')
     } finally {
       setSaving(false)
     }
@@ -150,10 +206,30 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
         <div className={panel}>
           <h3 className="mb-2 font-semibold">Judge directory</h3>
           <p className="mb-3 text-xs text-slate-500">Synthetic placeholders only. Add real judge details after the roster is confirmed.</p>
+          <label className="mb-3 block text-sm text-slate-300">Volunteer name
+            <input value={volunteerName} onChange={event => setVolunteerName(event.target.value)} placeholder="Name of volunteer verifying check-in" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" />
+          </label>
           <div className="space-y-2">
-            {judges.map(judge => <div key={judge.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 p-3">
-              <div><p className="text-sm font-medium">{judge.name}</p><p className="text-xs text-slate-500">{judge.id} · {judge.assigned_room || 'Room not assigned'}</p></div>
-              <span className="text-xs text-slate-400">{judge.check_in_status}</span>
+            {judges.map(judge => <div key={judge.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="text-xs text-slate-400">Judge name
+                  <input value={judgeNames[judge.id] ?? judge.name} onChange={event => setJudgeNames(old => ({ ...old, [judge.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white" />
+                </label>
+                <label className="text-xs text-slate-400">Assigned room
+                  <select value={judgeRooms[judge.id] ?? ''} onChange={event => setJudgeRooms(old => ({ ...old, [judge.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white">
+                    <option value="">Unassigned</option>
+                    {rooms.map(room => <option key={room.room_number} value={room.room_number}>{room.room_number}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-slate-400">Check-in: {judge.check_in_status}</span>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={button} onClick={() => void saveJudge(judge)} disabled={saving || !(judgeNames[judge.id] || '').trim()}>Save assignment</button>
+                  <button type="button" className={button} onClick={() => void verifyJudge(judge, 'present')} disabled={saving || judge.check_in_status === 'present'}>Verify present</button>
+                  <button type="button" className={button} onClick={() => void verifyJudge(judge, 'absent')} disabled={saving || judge.check_in_status === 'absent'}>Mark absent</button>
+                </div>
+              </div>
             </div>)}
             {!loading && judges.length === 0 && <p className="text-sm text-slate-500">No judges seeded yet.</p>}
           </div>
