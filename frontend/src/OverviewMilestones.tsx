@@ -9,6 +9,18 @@ type SetupSummary = {
   judges: number
   organizer_contacts: number
 }
+type OperationsSummary = {
+  participants_present: number
+  participants_absent: number
+  participants_unchecked: number
+  judges_present: number
+  judges_absent: number
+  judges_unchecked: number
+  hospitality_pending: number
+  hospitality_approved: number
+  open_incidents: number
+  room_changes_pending: number
+}
 
 function milestoneTarget(startDate: string, milestone: Milestone): Date {
   const [year, month, day] = startDate.split('-').map(Number)
@@ -36,19 +48,30 @@ function countdown(target: Date, now: number): string {
 
 export default function OverviewMilestones({ csrfToken }: { csrfToken: string }) {
   const [summary, setSummary] = useState<SetupSummary | null>(null)
+  const [operations, setOperations] = useState<OperationsSummary | null>(null)
   const [now, setNow] = useState(Date.now())
   const [error, setError] = useState('')
 
   useEffect(() => {
     let active = true
-    void apiFetch('/api/event/setup/summary', {}, csrfToken)
-      .then(async response => {
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.detail || 'Could not load event milestones')
-        if (active) setSummary(data)
+    void Promise.all([
+      apiFetch('/api/event/setup/summary', {}, csrfToken),
+      apiFetch('/api/event/summary', {}, csrfToken),
+    ])
+      .then(async ([setupResponse, operationsResponse]) => {
+        const [setupData, operationsData] = await Promise.all([
+          setupResponse.json(), operationsResponse.json(),
+        ])
+        if (!setupResponse.ok || !operationsResponse.ok) {
+          throw new Error(setupData.detail || operationsData.detail || 'Could not load event overview')
+        }
+        if (active) {
+          setSummary(setupData)
+          setOperations(operationsData)
+        }
       })
       .catch(err => {
-        if (active) setError(err instanceof Error ? err.message : 'Could not load event milestones')
+        if (active) setError(err instanceof Error ? err.message : 'Could not load event overview')
       })
     return () => { active = false }
   }, [csrfToken])
@@ -76,6 +99,29 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
         {summary && <p className="text-xs text-slate-500">{summary.teams} teams · {summary.judges} judges · {summary.rooms} rooms</p>}
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
+      {operations && (
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+            <p className="text-xs text-slate-500">Participant attendance</p>
+            <p className="mt-1 text-sm text-slate-200">{operations.participants_present} present · {operations.participants_absent} absent</p>
+            <p className="text-xs text-slate-500">{operations.participants_unchecked} not yet verified</p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+            <p className="text-xs text-slate-500">Judge check-in</p>
+            <p className="mt-1 text-sm text-slate-200">{operations.judges_present} present · {operations.judges_absent} absent</p>
+            <p className="text-xs text-slate-500">{operations.judges_unchecked} not yet verified</p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+            <p className="text-xs text-slate-500">Open incidents</p>
+            <p className="mt-1 text-xl font-semibold text-cyan-300">{operations.open_incidents}</p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+            <p className="text-xs text-slate-500">Hospitality · Room changes</p>
+            <p className="mt-1 text-sm text-slate-200">{operations.hospitality_pending} pending hospitality</p>
+            <p className="text-xs text-slate-500">{operations.room_changes_pending} room changes pending</p>
+          </div>
+        </div>
+      )}
       {!summary?.config.event_start_date ? (
         <p className="mt-4 rounded-lg border border-slate-800 bg-slate-950 p-4 text-sm text-slate-400">
           Set the confirmed event start date in Event Foundation to activate the check-in, judging and milestone countdowns.
