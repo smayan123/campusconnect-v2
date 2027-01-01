@@ -10,7 +10,7 @@ const button = 'rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-s
 
 export default function TeamCheckIn({ csrfToken }: { csrfToken: string }) {
   const token = window.location.pathname.startsWith('/team-check-in/')
-    ? window.location.pathname.split('/').filter(Boolean).at(-1) || ''
+    ? window.location.pathname.split('/').filter(Boolean).pop() || ''
     : ''
   const [teams, setTeams] = useState<Team[]>([])
   const [publicTeam, setPublicTeam] = useState<PublicTeam | null>(null)
