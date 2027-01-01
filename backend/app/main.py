@@ -30,7 +30,7 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import MOCK_CALLS, start_outbound_call
-from app import event_intelligence
+from app import event_intelligence, event_setup
 
 event_intelligence_router = event_intelligence.router
 
@@ -80,6 +80,7 @@ async def lifespan(_: FastAPI):
     initialize_database()
     auth.init_db()
     event_intelligence.init_db()
+    event_setup.init_db()
     yield
 
 
@@ -91,6 +92,7 @@ app = FastAPI(
 )
 
 app.include_router(event_intelligence_router)
+app.include_router(event_setup.router)
 app.include_router(auth.router)
 
 def configured_cors_origins() -> list[str]:
