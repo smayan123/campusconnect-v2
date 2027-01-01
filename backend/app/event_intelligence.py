@@ -734,8 +734,6 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
     if data.old_room.casefold() == data.new_room.casefold():
         raise HTTPException(422, "new_room must differ from old_room")
 
-    # None means every team assigned to old_room; [] explicitly means no teams.
-    # The room change is one incident with one pending notification per team.
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         teams = [
@@ -745,44 +743,90 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
         selected = None if data.affected_team_ids is None else set(data.affected_team_ids)
         affected = [
             team for team in teams
-            if team.get("room", "").strip().casefold() == data.old_room.casefold()
+            if str(team.get("room") or "").strip().casefold() == data.old_room.casefold()
             and (selected is None or team["id"] in selected)
         ]
-        # Ignore unknown IDs rather than creating notifications for non-existent teams.
-        if selected is not None:
-            affected = [team for team in affected if team["id"] in selected]
-        affected.sort(key=lambda team: (
-            team.get("presentation_at") or "9999-12-31T23:59:59+00:00",
-            team.get("id", ""),
-        ))
+        if selected is not None and len(affected) != len(selected):
+            raise HTTPException(422, "Every selected team must currently be assigned to the old room")
+        affected.sort(key=lambda team: team.get("id", ""))
 
-        dispatches = [
-            {
-                "id": "RND-" + uuid.uuid4().hex[:10].upper(),
-                "team_id": team["id"],
-                "team_name": team["name"],
-                "presentation_at": team.get("presentation_at"),
-                "message": (
-                    f"{team['name']}: your room has changed from "
-                    f"{data.old_room} to {data.new_room}."
-                ),
-                "status": "pending",
-                "created_at": now(),
-            }
-            for team in affected
-        ]
+        # The current event uses one room per team. Never allow a bulk change
+        # to silently place multiple teams in the same destination room.
+        if len(affected) > 1:
+            raise HTTPException(422, "Move one team per room change so room assignments remain exclusive")
+        if not affected:
+            raise HTTPException(404, "No team is currently assigned to the old room")
+
+        team = affected[0]
+        room_inventory_enabled = False
+        try:
+            room_rows = db.execute(
+                "SELECT room_number,data FROM event_setup_rooms"
+            ).fetchall()
+            room_inventory_enabled = bool(room_rows)
+        except sqlite3.OperationalError:
+            room_rows = []
+
+        if room_inventory_enabled:
+            destination_row = next(
+                (row for row in room_rows if str(row["room_number"]).casefold() == data.new_room.casefold()),
+                None,
+            )
+            if destination_row is None:
+                raise HTTPException(404, "Destination room is not in the event room inventory")
+            destination = json.loads(destination_row["data"])
+            if destination.get("status") != "available" or destination.get("team_id"):
+                raise HTTPException(409, "Destination room is already assigned or reserved")
+
+            pending_rows = db.execute(
+                "SELECT data FROM event_room_changes"
+            ).fetchall()
+            for pending_row in pending_rows:
+                pending = json.loads(pending_row["data"])
+                if pending.get("status") != "in_progress":
+                    continue
+                pending_team_ids = {item.get("team_id") for item in pending.get("dispatches", [])}
+                if data.new_room.casefold() == str(pending.get("new_room", "")).casefold():
+                    raise HTTPException(409, "Destination room is reserved by another pending room change")
+                if team["id"] in pending_team_ids:
+                    raise HTTPException(409, "This team already has a pending room change")
+
+        created = now()
+        change_id = "ROOM-" + uuid.uuid4().hex[:10].upper()
+        dispatches = [{
+            "id": "RND-" + uuid.uuid4().hex[:10].upper(),
+            "team_id": team["id"],
+            "team_name": team["name"],
+            "presentation_at": team.get("presentation_at"),
+            "message": (
+                f"{team['name']}: your room has changed from "
+                f"{data.old_room} to {data.new_room}."
+            ),
+            "status": "pending",
+            "notification_attempts": [],
+            "created_at": created,
+        }]
         change = {
-            "id": "ROOM-" + uuid.uuid4().hex[:10].upper(),
+            "id": change_id,
             "old_room": data.old_room,
             "new_room": data.new_room,
             "reason": data.reason,
-            "status": "in_progress" if dispatches else "completed",
-            "created_at": now(),
-            "total_teams": len(dispatches),
+            "status": "in_progress",
+            "created_at": created,
+            "total_teams": 1,
             "acknowledged": 0,
+            "room_inventory_enabled": room_inventory_enabled,
             "dispatches": dispatches,
         }
-        _write_json(db, "event_room_changes", change["id"], change)
+        if room_inventory_enabled:
+            destination["status"] = "reserved"
+            destination["pending_change_id"] = change_id
+            destination["pending_team_id"] = team["id"]
+            db.execute(
+                "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                (json.dumps(destination), destination_row["room_number"]),
+            )
+        _write_json(db, "event_room_changes", change_id, change)
     return change
 
 
