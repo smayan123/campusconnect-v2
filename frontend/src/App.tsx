@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import EventOperations from './EventOperations'
 import EventFoundation from './EventFoundation'
+import TeamCheckIn from './TeamCheckIn'
 import Notifications from './Notifications'
 import {
   apiFetch,
@@ -642,6 +643,10 @@ function App() {
   const buttonClass =
     'rounded-md bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400'
 
+  if (window.location.pathname.startsWith('/team-check-in/')) {
+    return <TeamCheckIn csrfToken="" />
+  }
+
   if (authStatus === 'checking') {
     return (
       <main className="grid min-h-screen place-items-center bg-slate-950 text-slate-100">
@@ -871,7 +876,7 @@ function App() {
         )}
 
         {activePage === 'Notifications' && <Notifications csrfToken={csrfToken} />}
-        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
+        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><TeamCheckIn csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
