@@ -105,6 +105,38 @@ def test_verified_absence_creates_one_linked_missing_participant_incident(tmp_pa
         assert participant["missing_incident_id"] == incident["id"]
 
 
+
+def test_manual_missing_incident_requires_an_explicit_participant(tmp_path, monkeypatch):
+    database_path = tmp_path / "checkin-manual-incident.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        missing_selection = client.post(
+            "/api/event/incidents",
+            json={
+                "team_id": "TEAM-01",
+                "kind": "missing_participant",
+                "description": "Participant not at check-in",
+            },
+        )
+        assert missing_selection.status_code == 422
+
+        selected = client.post(
+            "/api/event/incidents",
+            json={
+                "team_id": "TEAM-01",
+                "participant_id": "T01-P04",
+                "kind": "missing_participant",
+                "description": "Participant not at check-in",
+            },
+        )
+        assert selected.status_code == 200
+        assert selected.json()["participant_name"] == "Ananya Reddy"
+
+
 def test_leader_checkin_link_is_invalidated_when_reissued(tmp_path, monkeypatch):
     database_path = tmp_path / "checkin-reissue.db"
     password = configure_test_auth(monkeypatch, database_path)
