@@ -9,7 +9,9 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from datetime import datetime, timezone
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -511,6 +513,105 @@ def list_rooms() -> list[dict[str, Any]]:
 @router.get("/judges")
 def list_judges() -> list[dict[str, Any]]:
     return _read_all("event_setup_judges", "judge_id")
+
+
+class JudgeUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str | None = None
+    phone: str | None = None
+    assigned_room: str | None = None
+
+
+class JudgeCheckIn(BaseModel):
+    status: Literal["present", "absent"]
+    verifier: str = Field(min_length=1, max_length=120)
+
+
+@router.put("/judges/{judge_id}")
+def update_judge(judge_id: str, data: JudgeUpdate) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT data FROM event_setup_judges WHERE judge_id=?", (judge_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Judge not found")
+        judge = json.loads(row["data"])
+        room = data.assigned_room.strip() if data.assigned_room else None
+        if room:
+            room_row = db.execute(
+                "SELECT 1 FROM event_setup_rooms WHERE room_number=?", (room,)
+            ).fetchone()
+            if room_row is None:
+                raise HTTPException(422, "Assigned room does not exist in the room inventory")
+        judge.update({
+            "name": data.name.strip(),
+            "email": data.email.strip() if data.email else None,
+            "phone": data.phone.strip() if data.phone else None,
+            "assigned_room": room,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+        _save(db, "event_setup_judges", "judge_id", judge_id, judge)
+    return judge
+
+
+@router.post("/judges/{judge_id}/check-in")
+def verify_judge_check_in(judge_id: str, data: JudgeCheckIn) -> dict[str, Any]:
+    checked_at = datetime.now(timezone.utc).isoformat()
+    incident = None
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT data FROM event_setup_judges WHERE judge_id=?", (judge_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Judge not found")
+        judge = json.loads(row["data"])
+        previous = judge.get("check_in_status", "unchecked")
+        judge["check_in_status"] = data.status
+        judge["checked_in_at"] = checked_at if data.status == "present" else None
+        judge["check_in_verified_by"] = data.verifier.strip()
+        judge["check_in_verified_at"] = checked_at
+        judge.setdefault("check_in_history", []).append({
+            "previous_status": previous,
+            "status": data.status,
+            "verified_by": data.verifier.strip(),
+            "at": checked_at,
+        })
+        if data.status == "absent":
+            rows = db.execute("SELECT id,data FROM event_incidents").fetchall()
+            for incident_row in rows:
+                candidate = json.loads(incident_row["data"])
+                if (
+                    candidate.get("judge_id") == judge_id
+                    and candidate.get("status") not in {"resolved", "closed"}
+                ):
+                    incident = candidate
+                    break
+            if incident is None:
+                incident = {
+                    "id": "INC-" + uuid.uuid4().hex[:10].upper(),
+                    "team_id": None,
+                    "team_name": "Judging",
+                    "judge_id": judge_id,
+                    "judge_name": judge["name"],
+                    "kind": "judge_no_show",
+                    "description": f"{judge['name']} was verified absent by {data.verifier.strip()}.",
+                    "priority": 2,
+                    "status": "open",
+                    "created_at": checked_at,
+                    "updated_at": checked_at,
+                    "source": "judge_check_in_verification",
+                    "timeline": [{
+                        "event": "judge_no_show_incident_created",
+                        "judge_id": judge_id,
+                        "verified_by": data.verifier.strip(),
+                        "at": checked_at,
+                    }],
+                }
+                event_intelligence._write_json(db, "event_incidents", incident["id"], incident)
+        _save(db, "event_setup_judges", "judge_id", judge_id, judge)
+    return {"success": True, "judge": judge, "incident": incident}
 
 
 @router.get("/contacts")
