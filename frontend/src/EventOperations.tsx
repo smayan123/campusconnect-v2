@@ -21,6 +21,8 @@ type Incident = {
   team_name: string
   participant_id?: string | null
   participant_name?: string
+  judge_id?: string
+  judge_name?: string
   kind: string
   description: string
   priority: number
@@ -429,15 +431,17 @@ function EventOperations({ csrfToken }: {
                     <p className="font-semibold text-cyan-300">{incident.id} · {incident.team_name}</p>
                     <p className="mt-1 text-sm text-slate-300">{incident.description}</p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Participant: {incident.participant_name || incident.participant_id || 'Team-level'} · Priority {incident.priority}
+                      {incident.judge_name ? `Judge: ${incident.judge_name}` : `Participant: ${incident.participant_name || incident.participant_id || 'Team-level'}`} · Priority {incident.priority}
                     </p>
                   </div>
                   <span className="rounded-md bg-slate-800 px-3 py-1 text-xs text-cyan-300">{incident.status}</span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button type="button" className={buttonClass} onClick={() => void dispatchIncident(incident.id)} disabled={saving}>
-                    Queue participant dispatch
-                  </button>
+                  {incident.kind !== 'judge_no_show' && (
+                    <button type="button" className={buttonClass} onClick={() => void dispatchIncident(incident.id)} disabled={saving}>
+                      Queue participant dispatch
+                    </button>
+                  )}
                 </div>
                 {related.map((dispatch) => (
                   <div key={dispatch.id} className="mt-4 rounded-lg bg-slate-950 p-4">
