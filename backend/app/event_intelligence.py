@@ -1114,10 +1114,41 @@ def event_summary() -> dict[str, Any]:
     incidents = all_rows("event_incidents")
     dispatches = all_rows("event_dispatches")
     changes = all_rows("event_room_changes")
+    teams = all_rows("event_teams")
+    participants = [
+        participant
+        for team in teams
+        for participant in team.get("participants", [])
+    ]
+    judges: list[dict[str, Any]] = []
+    hospitality: list[dict[str, Any]] = []
+    with connect() as db:
+        try:
+            judges = [
+                json.loads(row["data"])
+                for row in db.execute("SELECT data FROM event_setup_judges").fetchall()
+            ]
+        except sqlite3.OperationalError:
+            pass
+        try:
+            hospitality = [
+                json.loads(row["data"])
+                for row in db.execute("SELECT data FROM event_hospitality_requests").fetchall()
+            ]
+        except sqlite3.OperationalError:
+            pass
     return {
-        "teams": len(all_rows("event_teams")),
+        "teams": len(teams),
+        "participants_present": sum(person.get("status") == "present" for person in participants),
+        "participants_absent": sum(person.get("status") == "absent" for person in participants),
+        "participants_unchecked": sum(person.get("status", "unchecked") == "unchecked" for person in participants),
+        "judges_present": sum(judge.get("check_in_status") == "present" for judge in judges),
+        "judges_absent": sum(judge.get("check_in_status") == "absent" for judge in judges),
+        "judges_unchecked": sum(judge.get("check_in_status", "unchecked") == "unchecked" for judge in judges),
+        "hospitality_pending": sum(item.get("status") == "pending" for item in hospitality),
+        "hospitality_approved": sum(item.get("status") == "approved" for item in hospitality),
         "open_incidents": sum(
-            incident.get("status") not in {"arrived", "resolved"}
+            incident.get("status") not in {"arrived", "resolved", "closed"}
             for incident in incidents
         ),
         "active_dispatches": sum(
@@ -1125,6 +1156,7 @@ def event_summary() -> dict[str, Any]:
             for dispatch in dispatches
         ),
         "room_changes": len(changes),
+        "room_changes_pending": sum(change.get("status") == "in_progress" for change in changes),
         "room_notifications_acknowledged": sum(
             change["acknowledged"] for change in changes
         ),
