@@ -5,6 +5,7 @@ import EventOperations from './EventOperations'
 import EventFoundation from './EventFoundation'
 import TeamCheckIn from './TeamCheckIn'
 import Hospitality from './Hospitality'
+import OverviewMilestones from './OverviewMilestones'
 import Notifications from './Notifications'
 import {
   apiFetch,
@@ -774,6 +775,8 @@ function App() {
                 </div>
               ))}
             </section>
+
+            <OverviewMilestones csrfToken={csrfToken} />
 
             <section className={cardClass}>
               <div className="flex flex-wrap items-center justify-between gap-3">
