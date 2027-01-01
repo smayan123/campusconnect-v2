@@ -35,6 +35,53 @@ def test_foundation_seed_is_idempotent(tmp_path, monkeypatch):
     assert len(event_setup._read_all("event_setup_rooms", "room_number")) == 70
 
 
+
+def test_seed_repair_preserves_attendance_judge_and_room_progress(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(event_setup, "DB_PATH", tmp_path / "preserve-seed.db")
+    event_setup.seed_foundation()
+
+    with event_setup.connect() as db:
+        team_row = db.execute(
+            "SELECT data FROM event_teams WHERE id='TEAM-01'"
+        ).fetchone()
+        team = json.loads(team_row["data"])
+        team["participants"][0]["status"] = "present"
+        team["participants"][0]["checked_in_at"] = "2027-01-01T10:00:00+00:00"
+        db.execute(
+            "UPDATE event_teams SET data=? WHERE id='TEAM-01'",
+            (json.dumps(team),),
+        )
+        judge_row = db.execute(
+            "SELECT data FROM event_setup_judges WHERE judge_id='JUDGE-01'"
+        ).fetchone()
+        judge = json.loads(judge_row["data"])
+        judge["name"] = "Dr. Preserved"
+        judge["assigned_room"] = "101"
+        judge["check_in_status"] = "present"
+        event_setup._save(db, "event_setup_judges", "judge_id", "JUDGE-01", judge)
+        room_row = db.execute(
+            "SELECT data FROM event_setup_rooms WHERE room_number='216'"
+        ).fetchone()
+        room = json.loads(room_row["data"])
+        room["status"] = "reserved"
+        room["pending_change_id"] = "ROOM-TEST"
+        event_setup._save(db, "event_setup_rooms", "room_number", "216", room)
+
+    event_setup.seed_foundation()
+
+    teams = {team["id"]: team for team in event_setup._read_all("event_teams", "id")}
+    assert teams["TEAM-01"]["participants"][0]["status"] == "present"
+    judges = {judge["id"]: judge for judge in event_setup._read_all("event_setup_judges", "judge_id")}
+    assert judges["JUDGE-01"]["name"] == "Dr. Preserved"
+    assert judges["JUDGE-01"]["assigned_room"] == "101"
+    assert judges["JUDGE-01"]["check_in_status"] == "present"
+    rooms = {room["room_number"]: room for room in event_setup._read_all("event_setup_rooms", "room_number")}
+    assert rooms["216"]["status"] == "reserved"
+    assert rooms["216"]["pending_change_id"] == "ROOM-TEST"
+
+
 def test_event_config_defaults_to_kolkata_and_relative_milestones(tmp_path, monkeypatch):
     monkeypatch.setattr(event_setup, "DB_PATH", tmp_path / "foundation.db")
     event_setup.init_db()
