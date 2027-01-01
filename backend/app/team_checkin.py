@@ -4,13 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app import event_setup
+from app import event_intelligence, event_setup
 from app.auth import require_authenticated_session
 
 admin_router = APIRouter(
@@ -148,24 +149,87 @@ def list_check_in_teams() -> list[dict[str, Any]]:
 def verify_participant(team_id: str, data: AttendanceVerification) -> dict[str, Any]:
     if data.status not in {"present", "absent"}:
         raise HTTPException(422, "status must be present or absent")
-    team = _read_team(team_id)
-    participant = next((p for p in team.get("participants", []) if p.get("id") == data.participant_id), None)
-    if participant is None:
-        raise HTTPException(404, "Participant not found in selected team")
-    verified_at = _now()
-    previous = participant.get("status", "unchecked")
-    participant["status"] = data.status
-    participant["checked_in_at"] = verified_at if data.status == "present" else None
-    participant["attendance_verified_by"] = data.verifier.strip()
-    participant["attendance_verified_at"] = verified_at
-    team.setdefault("attendance_history", []).append({
-        "event": "volunteer_verification",
-        "participant_id": data.participant_id,
-        "previous_status": previous,
-        "status": data.status,
-        "verified_by": data.verifier.strip(),
-        "at": verified_at,
-    })
-    team["attendance_status"] = _attendance_status(team)
-    _write_team(team)
-    return {"success": True, "team_id": team_id, "participant": participant, "attendance_status": team["attendance_status"]}
+
+    incident = None
+    with event_setup.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT data FROM event_teams WHERE id=?", (team_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Team not found")
+        team = json.loads(row["data"])
+        participant = next(
+            (p for p in team.get("participants", []) if p.get("id") == data.participant_id),
+            None,
+        )
+        if participant is None:
+            raise HTTPException(404, "Participant not found in selected team")
+
+        verified_at = _now()
+        previous = participant.get("status", "unchecked")
+        participant["status"] = data.status
+        participant["checked_in_at"] = verified_at if data.status == "present" else None
+        participant["attendance_verified_by"] = data.verifier.strip()
+        participant["attendance_verified_at"] = verified_at
+        team.setdefault("attendance_history", []).append({
+            "event": "volunteer_verification",
+            "participant_id": data.participant_id,
+            "previous_status": previous,
+            "status": data.status,
+            "verified_by": data.verifier.strip(),
+            "at": verified_at,
+        })
+
+        if data.status == "absent":
+            rows = db.execute("SELECT id,data FROM event_incidents").fetchall()
+            for incident_row in rows:
+                candidate = json.loads(incident_row["data"])
+                if (
+                    candidate.get("team_id") == team_id
+                    and candidate.get("participant_id") == data.participant_id
+                    and candidate.get("status") not in {"arrived", "resolved", "closed"}
+                ):
+                    incident = candidate
+                    break
+            if incident is None:
+                incident = {
+                    "id": "INC-" + uuid.uuid4().hex[:10].upper(),
+                    "team_id": team_id,
+                    "participant_id": data.participant_id,
+                    "kind": "missing_participant",
+                    "description": f"{participant['name']} was verified absent by {data.verifier.strip()}.",
+                    "priority": 2,
+                    "team_name": team["name"],
+                    "participant_name": participant["name"],
+                    "status": "open",
+                    "created_at": verified_at,
+                    "updated_at": verified_at,
+                    "source": "volunteer_attendance_verification",
+                    "timeline": [{
+                        "event": "incident_created_from_verified_absence",
+                        "participant_id": data.participant_id,
+                        "verified_by": data.verifier.strip(),
+                        "at": verified_at,
+                    }],
+                }
+                event_intelligence._write_json(db, "event_incidents", incident["id"], incident)
+                team.setdefault("attendance_history", []).append({
+                    "event": "missing_participant_incident_created",
+                    "participant_id": data.participant_id,
+                    "incident_id": incident["id"],
+                    "at": verified_at,
+                })
+            participant["missing_incident_id"] = incident["id"]
+
+        team["attendance_status"] = _attendance_status(team)
+        db.execute(
+            "UPDATE event_teams SET data=? WHERE id=?",
+            (json.dumps(team), team_id),
+        )
+
+    return {
+        "success": True,
+        "team_id": team_id,
+        "participant": participant,
+        "attendance_status": team["attendance_status"],
+        "incident": incident,
+    }
