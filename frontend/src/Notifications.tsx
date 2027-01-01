@@ -23,6 +23,25 @@ type Dispatch = {
   status: string
   timeline: Array<{ event: string; at: string; message?: string }>
 }
+type SystemNotification = {
+  id: string
+  title: string
+  message: string
+  status: string
+  severity: string
+  team_name?: string | null
+  created_at: string
+}
+type HospitalityRequest = {
+  id: string
+  requester_name: string
+  requester_type: string
+  team_name?: string | null
+  item: string
+  quantity: number
+  status: string
+  updated_at: string
+}
 type FeedItem = {
   id: string
   team: string
@@ -55,10 +74,12 @@ function Notifications({ csrfToken }: { csrfToken: string }) {
     setLoading(true)
     setError('')
     try {
-      const [rooms, incidents, dispatches] = await Promise.all([
+      const [rooms, incidents, dispatches, systemNotifications, hospitality] = await Promise.all([
         readAll<RoomChange>('/api/event/room-changes', csrfToken, signal),
         readAll<Incident>('/api/event/incidents', csrfToken, signal),
         readAll<Dispatch>('/api/event/dispatches', csrfToken, signal),
+        readAll<SystemNotification>('/api/event/setup/notifications', csrfToken, signal),
+        readAll<HospitalityRequest>('/api/event/setup/hospitality/requests', csrfToken, signal),
       ])
       if (signal.aborted) return
       const roomItems: FeedItem[] = rooms.flatMap(change => change.dispatches.map(d => ({
@@ -84,7 +105,25 @@ function Notifications({ csrfToken }: { csrfToken: string }) {
           needsAttention: ['needs_help', 'needs_clarification', 'queued', 'pending', 'contact_pending'].includes(d.status),
         }
       })
-      setItems([...roomItems, ...dispatchItems])
+      const systemItems: FeedItem[] = systemNotifications.map(notification => ({
+        id: `system:${notification.id}`,
+        team: notification.team_name || 'Event operations',
+        reason: notification.title,
+        status: notification.status === 'resolved' ? 'Resolved' : 'Needs attention',
+        delivery: 'In-app alert',
+        detail: `${notification.message} · ${notification.created_at}`,
+        needsAttention: notification.status === 'open',
+      }))
+      const hospitalityItems: FeedItem[] = hospitality.map(request => ({
+        id: `hospitality:${request.id}`,
+        team: request.team_name || request.requester_type,
+        reason: `${request.item} · Qty ${request.quantity} · ${request.requester_name}`,
+        status: request.status,
+        delivery: 'Organizer approval workflow',
+        detail: `Updated ${request.updated_at}`,
+        needsAttention: request.status === 'pending' || request.status === 'approved',
+      }))
+      setItems([...roomItems, ...dispatchItems, ...systemItems, ...hospitalityItems])
     } catch (err) {
       if (!signal.aborted) {
         setItems([])
@@ -108,7 +147,7 @@ function Notifications({ csrfToken }: { csrfToken: string }) {
   return (
     <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-900 p-5">
       <h2 className="text-xl font-semibold">Notifications</h2>
-      <p className="text-sm text-slate-400">Team room updates and participant dispatch activity. Demo records do not confirm calls or SMS delivery.</p>
+      <p className="text-sm text-slate-400">Event alerts, room updates, participant dispatch activity and hospitality approvals. Simulated attempts do not confirm calls or SMS delivery.</p>
       <div className="flex flex-wrap gap-3">
         <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={loading}
           className="rounded-lg border border-slate-700 px-3 py-2">Refresh</button>
