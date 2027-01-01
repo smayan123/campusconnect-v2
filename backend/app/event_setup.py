@@ -400,18 +400,64 @@ def seed_foundation() -> dict[str, int | str]:
                 _save(db, "event_setup_rooms", "room_number", number, room_data)
             rooms_seeded += 1
 
-    for index in range(1, 11):
-        judge_id = f"JUDGE-{index:02d}"
-        judge = {
-            "id": judge_id,
-            "name": f"Judge {index:02d}",
-            "email": None,
-            "phone": None,
-            "assigned_room": None,
-            "check_in_status": "unchecked",
-            "checked_in_at": None,
-        }
-        if db.execute("SELECT 1 FROM event_setup_judges WHERE judge_id=?", (judge_id,)).fetchone() is None:
+    judge_roster = [
+        ("Khozema Shipchandler", "Twilio", "Chief Executive Officer"),
+        ("Satya Nadella", "Microsoft", "Chairman and Chief Executive Officer"),
+        ("Sundar Pichai", "Alphabet / Google", "Chief Executive Officer"),
+        ("Jensen Huang", "NVIDIA", "Founder and Chief Executive Officer"),
+        ("Mark Zuckerberg", "Meta", "Founder, Chairman and Chief Executive Officer"),
+        ("Sam Altman", "OpenAI", "Co-founder and Chief Executive Officer"),
+        ("Andy Jassy", "Amazon", "President and Chief Executive Officer"),
+        ("Elon Musk", "Tesla", "Chief Executive Officer"),
+        ("Lisa Su", "AMD", "Chair and Chief Executive Officer"),
+        ("John Ternus", "Apple", "Chief Executive Officer"),
+    ]
+    # Migrate the original JUDGE-01..JUDGE-10 placeholders to compact J01..J10 IDs.
+    for index, (name, company, title) in enumerate(judge_roster, start=1):
+        old_id = f"JUDGE-{index:02d}"
+        judge_id = f"J{index:02d}"
+        old_row = db.execute(
+            "SELECT data FROM event_setup_judges WHERE judge_id=?", (old_id,)
+        ).fetchone()
+        new_row = db.execute(
+            "SELECT data FROM event_setup_judges WHERE judge_id=?", (judge_id,)
+        ).fetchone()
+        if old_row is not None and new_row is None:
+            migrated = json.loads(old_row["data"])
+            if migrated.get("name") in {f"Judge {index:02d}", f"Judge {index}"}:
+                migrated["name"] = name
+            migrated.update({"id": judge_id, "company": company, "title": title})
+            _save(db, "event_setup_judges", "judge_id", judge_id, migrated)
+            db.execute("DELETE FROM event_setup_judges WHERE judge_id=?", (old_id,))
+            for table, key_column in (("event_incidents", "id"), ("event_hospitality_requests", "request_id")):
+                exists = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                if exists:
+                    for record in db.execute(f"SELECT {key_column}, data FROM {table}").fetchall():
+                        payload = json.loads(record["data"])
+                        changed = False
+                        for field in ("judge_id", "requester_id"):
+                            if payload.get(field) == old_id:
+                                payload[field] = judge_id
+                                changed = True
+                        if changed:
+                            db.execute(
+                                f"UPDATE {table} SET data=? WHERE {key_column}=?",
+                                (json.dumps(payload), record[key_column]),
+                            )
+        elif new_row is None:
+            judge = {
+                "id": judge_id, "name": name, "company": company, "title": title,
+                "email": None, "phone": None, "assigned_room": None,
+                "check_in_status": "unchecked", "checked_in_at": None,
+            }
+            _save(db, "event_setup_judges", "judge_id", judge_id, judge)
+        else:
+            judge = json.loads(new_row["data"])
+            if judge.get("name") in {f"Judge {index:02d}", f"Judge {index}"}:
+                judge["name"] = name
+            judge.update({"id": judge_id, "company": company, "title": title})
             _save(db, "event_setup_judges", "judge_id", judge_id, judge)
         judges_seeded += 1
 
@@ -534,7 +580,6 @@ class JudgeUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str | None = None
     phone: str | None = None
-    assigned_room: str | None = None
 
 
 class JudgeCheckIn(BaseModel):
@@ -552,16 +597,8 @@ def update_judge(judge_id: str, data: JudgeUpdate) -> dict[str, Any]:
         if row is None:
             raise HTTPException(404, "Judge not found")
         judge = json.loads(row["data"])
-        room = data.assigned_room.strip() if data.assigned_room else None
-        if room:
-            room_row = db.execute(
-                "SELECT 1 FROM event_setup_rooms WHERE room_number=?", (room,)
-            ).fetchone()
-            if room_row is None:
-                raise HTTPException(422, "Assigned room does not exist in the room inventory")
         judge.update({
             "name": data.name.strip(),
-            "assigned_room": room,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         })
         if data.email is not None:
@@ -584,6 +621,25 @@ def verify_judge_check_in(judge_id: str, data: JudgeCheckIn) -> dict[str, Any]:
         if row is None:
             raise HTTPException(404, "Judge not found")
         judge = json.loads(row["data"])
+        # Assign a spare room only when a volunteer verifies the judge as present.
+        # BEGIN IMMEDIATE serializes allocations when multiple judges check in together.
+        if data.status == "present" and not judge.get("assigned_room"):
+            available_rows = db.execute(
+                "SELECT room_number, data FROM event_setup_rooms "
+                "WHERE json_extract(data, '$.status')='available' "
+                "ORDER BY CAST(room_number AS INTEGER)"
+            ).fetchall()
+            if not available_rows:
+                raise HTTPException(409, "No judge check-in rooms are currently available")
+            room_row = available_rows[0]
+            room_data = json.loads(room_row["data"])
+            room_data.update({
+                "status": "judge_assigned",
+                "judge_id": judge_id,
+                "assigned_at": checked_at,
+            })
+            _save(db, "event_setup_rooms", "room_number", room_row["room_number"], room_data)
+            judge["assigned_room"] = room_row["room_number"]
         previous = judge.get("check_in_status", "unchecked")
         judge["check_in_status"] = data.status
         judge["checked_in_at"] = checked_at if data.status == "present" else None
