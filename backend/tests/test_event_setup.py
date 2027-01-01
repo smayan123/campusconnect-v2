@@ -86,3 +86,76 @@ def test_judge_assignment_and_verified_no_show_create_one_incident(tmp_path, mon
         incidents = client.get("/api/event/incidents").json()
         linked = [item for item in incidents if item.get("judge_id") == "JUDGE-01"]
         assert len(linked) == 1
+
+
+
+def test_hospitality_requests_require_organizer_decision_before_fulfillment(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "hospitality.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        created = client.post(
+            "/api/event/setup/hospitality/requests",
+            json={
+                "requester_type": "participant",
+                "requester_id": "T01-P02",
+                "team_id": "TEAM-01",
+                "category": "snack",
+                "item": "Fruit snack",
+                "quantity": 2,
+                "note": "During judging",
+            },
+        )
+        assert created.status_code == 200
+        request_id = created.json()["id"]
+        assert created.json()["requester_name"] == "Aadhya Menon"
+
+        premature = client.post(
+            f"/api/event/setup/hospitality/requests/{request_id}/fulfill",
+            json={"fulfilled_by": "Volunteer 1"},
+        )
+        assert premature.status_code == 409
+
+        approved = client.post(
+            f"/api/event/setup/hospitality/requests/{request_id}/decision",
+            json={"status": "approved", "organizer": "Organizer 1"},
+        )
+        assert approved.status_code == 200
+        assert approved.json()["status"] == "approved"
+
+        fulfilled = client.post(
+            f"/api/event/setup/hospitality/requests/{request_id}/fulfill",
+            json={"fulfilled_by": "Hospitality Volunteer"},
+        )
+        assert fulfilled.status_code == 200
+        assert fulfilled.json()["status"] == "fulfilled"
+
+        judge_request = client.post(
+            "/api/event/setup/hospitality/requests",
+            json={
+                "requester_type": "judge",
+                "requester_id": "JUDGE-01",
+                "category": "juice",
+                "item": "Orange juice",
+                "quantity": 1,
+            },
+        )
+        assert judge_request.status_code == 200
+        rejected = client.post(
+            f"/api/event/setup/hospitality/requests/{judge_request.json()['id']}/decision",
+            json={"status": "rejected", "organizer": "Organizer 1", "note": "Unavailable"},
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["status"] == "rejected"
+
+        requests = client.get("/api/event/setup/hospitality/requests").json()
+        assert len(requests) == 2
+        assert {item["status"] for item in requests} == {"fulfilled", "rejected"}
