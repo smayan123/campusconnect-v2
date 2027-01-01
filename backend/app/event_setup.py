@@ -80,6 +80,11 @@ def init_db() -> None:
             request_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS event_notifications (
+            notification_id TEXT PRIMARY KEY,
+            dedupe_key TEXT NOT NULL UNIQUE,
+            data TEXT NOT NULL
+        );
         """)
 
 
@@ -629,6 +634,84 @@ def verify_judge_check_in(judge_id: str, data: JudgeCheckIn) -> dict[str, Any]:
 @router.get("/contacts")
 def list_contacts() -> list[dict[str, Any]]:
     return _read_all("event_setup_contacts", "contact_id")
+
+
+
+def upsert_event_notification(
+    dedupe_key: str,
+    *,
+    kind: str,
+    title: str,
+    message: str,
+    entity_id: str,
+    entity_type: str,
+    team_name: str | None = None,
+    status: str = "open",
+    severity: str = "info",
+) -> dict[str, Any]:
+    timestamp = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT notification_id,data FROM event_notifications WHERE dedupe_key=?",
+            (dedupe_key,),
+        ).fetchone()
+        if row is None:
+            notification = {
+                "id": "NTF-" + uuid.uuid4().hex[:10].upper(),
+                "dedupe_key": dedupe_key,
+                "kind": kind,
+                "title": title,
+                "message": message,
+                "entity_id": entity_id,
+                "entity_type": entity_type,
+                "team_name": team_name,
+                "status": status,
+                "severity": severity,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+                "timeline": [{"event": "notification_created", "at": timestamp}],
+            }
+            db.execute(
+                "INSERT INTO event_notifications(notification_id,dedupe_key,data) VALUES(?,?,?)",
+                (notification["id"], dedupe_key, json.dumps(notification)),
+            )
+            return notification
+        notification = json.loads(row["data"])
+        previous_status = notification.get("status")
+        notification.update({
+            "title": title,
+            "message": message,
+            "team_name": team_name,
+            "status": status,
+            "severity": severity,
+            "updated_at": timestamp,
+        })
+        if previous_status != status:
+            notification.setdefault("timeline", []).append({
+                "event": f"notification_{status}",
+                "at": timestamp,
+            })
+        db.execute(
+            "UPDATE event_notifications SET data=? WHERE notification_id=?",
+            (json.dumps(notification), row["notification_id"]),
+        )
+        return notification
+
+
+@router.get("/notifications")
+def list_event_notifications(
+    limit: int = 100,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    if limit < 1 or limit > 200 or offset < 0:
+        raise HTTPException(422, "limit must be 1–200 and offset must be non-negative")
+    with connect() as db:
+        rows = db.execute(
+            "SELECT data FROM event_notifications ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
 
 
 
