@@ -7,12 +7,11 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app import event_setup
 from app.auth import require_authenticated_session
-from fastapi import Depends
 
 admin_router = APIRouter(
     prefix="/api/event/check-in",
@@ -46,6 +45,15 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _attendance_status(team: dict[str, Any]) -> str:
+    statuses = [p.get("status", "unchecked") for p in team.get("participants", [])]
+    return (
+        "complete" if statuses and all(s in {"present", "absent"} for s in statuses)
+        else "partial" if any(s in {"present", "absent"} for s in statuses)
+        else "unchecked"
+    )
+
+
 class LeaderSubmission(BaseModel):
     leader_name: str = Field(min_length=1, max_length=120)
     arrived: bool
@@ -57,12 +65,6 @@ class AttendanceVerification(BaseModel):
     participant_id: str = Field(min_length=1)
     status: str
     verifier: str = Field(min_length=1, max_length=120)
-
-    @classmethod
-    def validate_status(cls, value: str) -> str:
-        if value not in {"present", "absent"}:
-            raise ValueError("status must be present or absent")
-        return value
 
 
 @admin_router.post("/{team_id}/link")
@@ -138,6 +140,7 @@ def list_check_in_teams() -> list[dict[str, Any]]:
         "room": team.get("room"),
         "leader_check_in": team.get("leader_check_in"),
         "participants": team.get("participants", []),
+        "attendance_status": team.get("attendance_status", _attendance_status(team)),
     } for team in teams]
 
 
@@ -163,11 +166,6 @@ def verify_participant(team_id: str, data: AttendanceVerification) -> dict[str, 
         "verified_by": data.verifier.strip(),
         "at": verified_at,
     })
-    statuses = [p.get("status", "unchecked") for p in team.get("participants", [])]
-    team["attendance_status"] = (
-        "complete" if all(s in {"present", "absent"} for s in statuses)
-        else "partial" if any(s in {"present", "absent"} for s in statuses)
-        else "unchecked"
-    )
+    team["attendance_status"] = _attendance_status(team)
     _write_team(team)
     return {"success": True, "team_id": team_id, "participant": participant, "attendance_status": team["attendance_status"]}
