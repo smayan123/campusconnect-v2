@@ -154,6 +154,71 @@ def test_room_change_rejects_multiple_teams_for_one_destination(isolated_databas
     assert error.value.status_code == 422
 
 
+
+def test_room_notification_retries_lead_once_then_team_members_without_real_calls(isolated_database):
+    from app import event_setup
+
+    event_setup.seed_foundation()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="101",
+        new_room="216",
+        affected_team_ids=["TEAM-01"],
+    ))
+    dispatch_id = change["dispatches"][0]["id"]
+    outcomes = []
+    for _ in range(5):
+        result = event.attempt_room_notification(
+            change["id"],
+            dispatch_id,
+            event.RoomNotificationAttempt(outcome="no_answer"),
+        )
+        outcomes.append(result["dispatch"]["notification_attempts"][-1]["recipient_name"])
+
+    assert outcomes == [
+        "Aarav Iyer",
+        "Aarav Iyer",
+        "Aadhya Menon",
+        "Aditya Pillai",
+        "Ananya Reddy",
+    ]
+    assert result["dispatch"]["status"] == "unreachable"
+    assert event.get_row("event_teams", "TEAM-01")["room"] == "101"
+
+    terminal = event.attempt_room_notification(
+        change["id"],
+        dispatch_id,
+        event.RoomNotificationAttempt(outcome="acknowledged"),
+    )
+    assert len(terminal["dispatch"]["notification_attempts"]) == 5
+    assert terminal["dispatch"]["status"] == "unreachable"
+
+
+def test_room_notification_acknowledgement_completes_reserved_room_move(isolated_database):
+    from app import event_setup
+
+    event_setup.seed_foundation()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="101",
+        new_room="216",
+        affected_team_ids=["TEAM-01"],
+    ))
+    dispatch_id = change["dispatches"][0]["id"]
+    result = event.attempt_room_notification(
+        change["id"],
+        dispatch_id,
+        event.RoomNotificationAttempt(outcome="acknowledged"),
+    )
+
+    assert result["dispatch"]["status"] == "acknowledged"
+    assert result["dispatch"]["notification_attempts"][0]["mode"] == "simulation"
+    assert "No phone call or SMS was sent" in result["note"]
+    assert result["change"]["status"] == "completed"
+    assert event.get_row("event_teams", "TEAM-01")["room"] == "216"
+    rooms = {room["room_number"]: room for room in event_setup._read_all("event_setup_rooms", "room_number")}
+    assert rooms["216"]["team_id"] == "TEAM-01"
+    assert rooms["101"]["status"] == "available"
+
+
 def test_concurrent_dispatch_responses_do_not_lose_updates(isolated_database):
     _, dispatch = _create_team12_incident()
 
