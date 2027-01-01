@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app import event_setup, main
-from tests.conftest import configure_test_auth, login_test_client
+from conftest import configure_test_auth, login_test_client
 
 
 def test_team_leader_submission_does_not_mark_attendance_present(tmp_path, monkeypatch):
