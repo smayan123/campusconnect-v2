@@ -42,3 +42,47 @@ def test_event_config_defaults_to_kolkata_and_relative_milestones(tmp_path, monk
     assert config["timezone"] == "Asia/Kolkata"
     assert config["event_start_date"] is None
     assert any(item["id"] == "judging-starts" and item["day"] == 2 for item in config["milestones"])
+
+
+
+def test_judge_assignment_and_verified_no_show_create_one_incident(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "judge-operations.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        updated = client.put(
+            "/api/event/setup/judges/JUDGE-01",
+            json={"name": "Dr. Example", "assigned_room": "101"},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["assigned_room"] == "101"
+
+        invalid_room = client.put(
+            "/api/event/setup/judges/JUDGE-01",
+            json={"name": "Dr. Example", "assigned_room": "999"},
+        )
+        assert invalid_room.status_code == 422
+
+        payload = {"status": "absent", "verifier": "Volunteer 3"}
+        first = client.post("/api/event/setup/judges/JUDGE-01/check-in", json=payload)
+        assert first.status_code == 200
+        incident = first.json()["incident"]
+        assert incident["kind"] == "judge_no_show"
+        assert incident["judge_id"] == "JUDGE-01"
+        assert incident["judge_name"] == "Dr. Example"
+
+        second = client.post("/api/event/setup/judges/JUDGE-01/check-in", json=payload)
+        assert second.status_code == 200
+        assert second.json()["incident"]["id"] == incident["id"]
+
+        incidents = client.get("/api/event/incidents").json()
+        linked = [item for item in incidents if item.get("judge_id") == "JUDGE-01"]
+        assert len(linked) == 1
