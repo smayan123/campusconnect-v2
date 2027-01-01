@@ -210,6 +210,7 @@ class AcknowledgeRequest(BaseModel):
 
 class RoomNotificationAttempt(BaseModel):
     outcome: Literal["no_answer", "acknowledged"]
+    force: bool = False
 
 
 def parse_eta_minutes(text: str | None) -> int | None:
@@ -971,6 +972,16 @@ def attempt_room_notification(
                 "next_recipient": None,
                 "note": "Notification workflow is already terminal; no additional attempt was recorded.",
             }
+        next_attempt_at = _parse_timestamp(item.get("next_attempt_at"))
+        current_time = datetime.now(timezone.utc)
+        if not data.force and next_attempt_at is not None and next_attempt_at > current_time:
+            return {
+                "success": True,
+                "dispatch": item,
+                "change": change,
+                "next_recipient": None,
+                "note": "The next simulated notification attempt is not due yet.",
+            }
 
         team = _read_json(db, "event_teams", item["team_id"])
         if not team:
@@ -1067,6 +1078,7 @@ def attempt_room_notification(
             item["status"] = "acknowledged"
             item["acknowledged_by"] = recipient_name
             item["acknowledged_at"] = attempted_at
+            item.pop("next_attempt_at", None)
             change["acknowledged"] = sum(
                 entry["status"] == "acknowledged" for entry in change["dispatches"]
             )
@@ -1088,9 +1100,13 @@ def attempt_room_notification(
             if attempt_number >= maximum_attempts:
                 item["status"] = "unreachable"
                 item["unreachable_at"] = attempted_at
+                item.pop("next_attempt_at", None)
                 next_recipient = None
             else:
                 item["status"] = "pending"
+                item["next_attempt_at"] = (
+                    datetime.now(timezone.utc) + timedelta(minutes=15)
+                ).isoformat()
                 next_recipient = (
                     {"type": "team_lead", "name": lead_name}
                     if attempt_number == 1
