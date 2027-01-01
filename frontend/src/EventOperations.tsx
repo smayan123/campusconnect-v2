@@ -111,9 +111,9 @@ function EventOperations({ csrfToken }: {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  const [teamId, setTeamId] = useState('TEAM-12')
-  const [participantId, setParticipantId] = useState('P12-B')
-  const [description, setDescription] = useState('Participant missing at check-in')
+  const [teamId, setTeamId] = useState('')
+  const [participantId, setParticipantId] = useState('')
+  const [description, setDescription] = useState('Participant verified absent at check-in')
   const [priority, setPriority] = useState(1)
   const [responses, setResponses] = useState<Record<string, string>>({})
 
@@ -156,11 +156,9 @@ function EventOperations({ csrfToken }: {
       setDispatches(dispatchData)
       setRoomChanges(roomData)
       setSummary(summaryData)
-      if (!teamData.some((team) => team.id === teamId) && teamData[0]) {
-        setTeamId(teamData[0].id)
-        const suggested = teamData[0].participants.find((p) => p.status === 'missing')
-          || teamData[0].participants[0]
-        setParticipantId(suggested?.id || '')
+      if (!teamData.some((team) => team.id === teamId)) {
+        setTeamId(teamData[0]?.id || '')
+        setParticipantId('')
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load event operations')
@@ -176,31 +174,7 @@ function EventOperations({ csrfToken }: {
     return () => window.clearInterval(interval)
   }, [refresh, csrfToken])
 
-  useEffect(() => {
-    if (!selectedTeam) return
-    if (!selectedTeam.participants.some((participant) => participant.id === participantId)) {
-      const suggested = selectedTeam.participants.find((p) => p.status === 'missing')
-        || selectedTeam.participants[0]
-      setParticipantId(suggested?.id || '')
-    }
-  }, [selectedTeam, participantId])
-
-  async function seedDemo() {
-    setSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      await eventRequest('/api/event/seed-demo', { method: 'POST' })
-      await refresh()
-      setNotice('Synthetic demo teams loaded. No participants have been contacted.')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not seed demo data')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function createIncident(event: FormEvent<HTMLFormElement>) {
+   async function createIncident(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSaving(true)
     setError('')
@@ -216,7 +190,8 @@ function EventOperations({ csrfToken }: {
           priority,
         }),
       })
-      setDescription('Participant missing at check-in')
+      setDescription('Participant verified absent at check-in')
+      setParticipantId('')
       await refresh()
       setNotice('Incident saved. Dispatch it below when ready.')
     } catch (err) {
@@ -358,10 +333,7 @@ function EventOperations({ csrfToken }: {
           <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button type="button" className={buttonClass} onClick={() => void seedDemo()} disabled={saving}>
-            {saving ? 'Working…' : 'Seed synthetic demo'}
-          </button>
-        </div>
+         </div>
       </section>
 
       {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
@@ -403,22 +375,23 @@ function EventOperations({ csrfToken }: {
         </div>
         {teams.length === 0 ? (
           <p className="rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
-            No demo teams found. Use “Seed synthetic demo” to load the sample event first.
+            No event teams found. Seed or import the event roster in Event Foundation first.
           </p>
         ) : (
           <details className="create-incident"><summary>+ Create incident</summary><form onSubmit={createIncident} className="grid gap-3 md:grid-cols-2">
             <label className="text-sm text-slate-300">
               Team
-              <select className={fieldClass} value={teamId} onChange={(event) => setTeamId(event.target.value)}>
+              <select className={fieldClass} value={teamId} onChange={(event) => { setTeamId(event.target.value); setParticipantId('') }} required>
+                <option value="">Select a team</option>
                 {teams.map((team) => <option key={team.id} value={team.id}>{team.name} · {team.room}</option>)}
               </select>
             </label>
             <label className="text-sm text-slate-300">
               Participant
-              <select className={fieldClass} value={participantId} onChange={(event) => setParticipantId(event.target.value)}>
-                <option value="">Team-level issue</option>
+              <select className={fieldClass} value={participantId} onChange={(event) => setParticipantId(event.target.value)} required>
+                <option value="">Select the participant</option>
                 {(selectedTeam?.participants || []).map((participant) => (
-                  <option key={participant.id} value={participant.id}>{participant.name} · {participant.status || 'unknown'}</option>
+                  <option key={participant.id} value={participant.id}>{participant.name} · {participant.status || 'unchecked'}</option>
                 ))}
               </select>
             </label>
@@ -437,7 +410,7 @@ function EventOperations({ csrfToken }: {
               </select>
             </label>
             <div className="md:col-span-2">
-              <button type="submit" className={buttonClass} disabled={saving || !teamId}>
+              <button type="submit" className={buttonClass} disabled={saving || !teamId || !participantId}>
                 {saving ? 'Saving…' : 'Create incident'}
               </button>
             </div>
@@ -456,7 +429,7 @@ function EventOperations({ csrfToken }: {
                     <p className="font-semibold text-cyan-300">{incident.id} · {incident.team_name}</p>
                     <p className="mt-1 text-sm text-slate-300">{incident.description}</p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Participant: {incident.participant_id || 'Team-level'} · Priority {incident.priority}
+                      Participant: {incident.participant_name || incident.participant_id || 'Team-level'} · Priority {incident.priority}
                     </p>
                   </div>
                   <span className="rounded-md bg-slate-800 px-3 py-1 text-xs text-cyan-300">{incident.status}</span>
