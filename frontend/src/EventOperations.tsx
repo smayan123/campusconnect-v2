@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { API_BASE_URL } from './services/api'
+import { apiFetch } from './services/api'
 
 type Participant = {
   id: string
@@ -38,6 +38,8 @@ type Dispatch = {
   attempts: number
   eta_minutes: number | null
   followup_action_id?: string
+  participant_call_action_id?: string
+  call_sid?: string
   timeline: Array<{ event: string; at: string; [key: string]: unknown }>
 }
 
@@ -72,14 +74,18 @@ type Summary = {
   room_notifications_total: number
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+async function request<T>(
+  path: string,
+  csrfToken: string,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await apiFetch(path, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
     },
-  })
+  }, csrfToken)
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
     throw new Error(result.detail || result.message || `Request failed (${response.status})`)
@@ -92,9 +98,8 @@ const buttonClass =
 const fieldClass =
   'mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-white outline-none focus:border-cyan-400'
 
-function EventOperations({ organizerToken, setOrganizerToken }: {
-  organizerToken: string
-  setOrganizerToken: (value: string) => void
+function EventOperations({ csrfToken }: {
+  csrfToken: string
 }) {
   const [teams, setTeams] = useState<Team[]>([])
   const [incidents, setIncidents] = useState<Incident[]>([])
@@ -119,14 +124,8 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
   const eventRequest = useCallback(
     <T,>(path: string, init?: RequestInit) =>
-      request<T>(path, {
-        ...init,
-        headers: {
-          ...(init?.headers || {}),
-          'X-Organizer-Token': organizerToken.trim(),
-        },
-      }),
-    [organizerToken],
+      request<T>(path, csrfToken, init),
+    [csrfToken],
   )
 
   const selectedTeam = useMemo(
@@ -140,7 +139,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
   )
 
   const refresh = useCallback(async () => {
-    if (!organizerToken.trim()) return
+    if (!csrfToken) return
     setLoading(true)
     setError('')
     try {
@@ -168,14 +167,14 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
     } finally {
       setLoading(false)
     }
-  }, [teamId, eventRequest, organizerToken])
+  }, [teamId, eventRequest, csrfToken])
 
   useEffect(() => {
-    if (!organizerToken.trim()) return
+    if (!csrfToken) return
     void refresh()
     const interval = window.setInterval(() => void refresh(), 8000)
     return () => window.clearInterval(interval)
-  }, [refresh, organizerToken])
+  }, [refresh, csrfToken])
 
   useEffect(() => {
     if (!selectedTeam) return
@@ -334,7 +333,6 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         `/api/event/room-changes/${encodeURIComponent(change.id)}/ack/${encodeURIComponent(dispatch.id)}`,
         {
           method: 'POST',
-          headers: { 'X-Organizer-Token': organizerToken },
           body: JSON.stringify({ acknowledged_by: 'Organizer demo acknowledgement' }),
         },
       )
@@ -349,36 +347,22 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
   return (
     <div className="event-console">
-      <details className="workspace-settings"><summary>Workspace access &amp; demo setup</summary><section className="flex flex-wrap items-center justify-between gap-3 p-5">
-        <div className="min-w-64 flex-1">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900 p-5">
+        <div>
           <h3 className="text-lg font-semibold">Event workspace</h3>
           <p className="mt-1 text-sm text-slate-400">
             Manage check-ins, dispatches and room updates.
           </p>
-          <label className="mt-3 block max-w-xl text-sm text-slate-300">
-            Organizer access token
-            <input
-              type="password"
-              autoComplete="off"
-              value={organizerToken}
-              onChange={(event) => setOrganizerToken(event.target.value)}
-              placeholder="Enter CAMPUSCONNECT_ORGANIZER_TOKEN to unlock event data"
-              className={fieldClass}
-            />
-            <span className="mt-1 block text-xs text-slate-500">
-              Required for all Event Intelligence reads and writes. The token stays in dashboard memory until you refresh or close it.
-            </span>
-          </label>
         </div>
         <div className="flex gap-2">
-          <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving || !organizerToken.trim()}>
+          <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button type="button" className={buttonClass} onClick={() => void seedDemo()} disabled={saving || !organizerToken.trim()}>
+          <button type="button" className={buttonClass} onClick={() => void seedDemo()} disabled={saving}>
             {saving ? 'Working…' : 'Seed synthetic demo'}
           </button>
         </div>
-      </section></details>
+      </section>
 
       {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-300">{notice}</p>}
@@ -510,6 +494,12 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
                     {dispatch.followup_action_id && (
                       <p className="mt-3 text-xs text-emerald-300">
                         Follow-up action {dispatch.followup_action_id} is persisted in the Action Queue.
+                      </p>
+                    )}
+                    {dispatch.participant_call_action_id && (
+                      <p className="mt-2 text-xs text-cyan-300">
+                        Participant call approval {dispatch.participant_call_action_id} is in Approvals.
+                        {dispatch.call_sid ? ` Mock call: ${dispatch.call_sid}.` : ''}
                       </p>
                     )}
                   </div>

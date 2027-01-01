@@ -4,7 +4,7 @@ import './App.css'
 import EventOperations from './EventOperations'
 import Notifications from './Notifications'
 import {
-  API_BASE_URL,
+  apiFetch,
   getCalls,
   createOutboundCall,
   analyzeParticipantResponse,
@@ -106,7 +106,11 @@ const callStatuses: CallStatus[] = [
 ]
 
 function App() {
-  const [organizerToken, setOrganizerToken] = useState('')
+  const [authStatus, setAuthStatus] = useState<'checking' | 'anonymous' | 'authenticated'>('checking')
+  const [csrfToken, setCsrfToken] = useState('')
+  const [adminPassword, setAdminPassword] = useState('')
+  const [loginError, setLoginError] = useState('')
+  const [loginLoading, setLoginLoading] = useState(false)
   const participantIdempotencyKeys = useRef(new Map<string, string>())
   const [activePage, setActivePage] = useState<Page>('Event Intelligence')
 
@@ -163,7 +167,7 @@ function App() {
     setCallsError('')
 
     try {
-      const data = await getCalls(organizerToken)
+      const data = await getCalls(csrfToken)
       setCalls(data)
     } catch (error) {
       setCallsError(
@@ -179,7 +183,7 @@ function App() {
     setActionsError('')
 
     try {
-      const data = await getActions(organizerToken)
+      const data = await getActions(csrfToken)
       setActions(data)
     } catch (error) {
       setActionsError(
@@ -196,10 +200,8 @@ function App() {
 
     try {
       const [legacyResponse, eventResponse] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/incidents`),
-        fetch(`${API_BASE_URL}/api/event/incidents`, {
-          headers: { 'X-Organizer-Token': organizerToken.trim() },
-        }),
+        apiFetch('/api/incidents'),
+        apiFetch('/api/event/incidents'),
       ])
       const [legacyData, eventData] = await Promise.all([
         legacyResponse.json(),
@@ -232,11 +234,13 @@ function App() {
             ? 'Detected'
             : item.status === 'contact_pending'
               ? 'Calling'
-              : item.status === 'needs_help' || item.status === 'needs_clarification'
-                ? 'Awaiting approval'
-                : item.status === 'eta_received'
-                  ? 'Decided'
-                  : 'Unknown',
+                : item.status === 'followup_completed'
+                  ? 'Awaiting participant'
+                  : item.status === 'needs_help' || item.status === 'needs_clarification'
+                    ? 'Organizer action required'
+                    : item.status === 'eta_received'
+                      ? 'Decided'
+                      : 'Unknown',
         action: item.description,
         timeline: (item.timeline || []).map((entry) =>
           `${entry.event.replaceAll('_', ' ')}${entry.status ? ` · ${entry.status}` : ''}${entry.at ? ` · ${new Date(entry.at).toLocaleString()}` : ''}`
@@ -258,16 +262,18 @@ function App() {
     setRoomChangesError('')
 
     try {
-      const [response, eventResponse] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/room-changes`, {
-          headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
-        }),
-        organizerToken
-          ? fetch(`${API_BASE_URL}/api/event/room-changes`, {
-              headers: { 'X-Organizer-Token': organizerToken },
-            })
-          : Promise.resolve(null),
+<<<<<<< HEAD
+            const [response, eventResponse] = await Promise.all([
+        apiFetch('/api/room-changes'),
+        apiFetch('/api/event/room-changes'),
       ])
+      const data = await response.json()
+=======
+      const eventData = eventResponse ? await eventResponse.json() : []
+      ])
+=======
+      const response = await apiFetch('/api/room-changes')
+>>>>>>> 2a985ef (Implement password session authentication and event operations updates)
       const data = await response.json()
       const eventData = eventResponse ? await eventResponse.json() : []
 
@@ -309,16 +315,14 @@ function App() {
     setRoomChangesError('')
 
     try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/room-changes/${encodeURIComponent(id)}/status`,
+      const response = await apiFetch(
+        `/api/room-changes/${encodeURIComponent(id)}/status`,
         {
           method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status }),
-        }
+        },
+        csrfToken,
       )
       const result = await response.json()
 
@@ -349,8 +353,8 @@ function App() {
     setActionUpdateError('')
 
     try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/actions/${encodeURIComponent(actionId)}/status`,
+      const response = await apiFetch(
+        `/api/actions/${encodeURIComponent(actionId)}/status`,
         {
           method: 'PATCH',
           headers: {
@@ -358,7 +362,8 @@ function App() {
             ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
           },
           body: JSON.stringify({ status }),
-        }
+        },
+        csrfToken,
       )
 
       const result = await response.json()
@@ -408,8 +413,8 @@ function App() {
           }
         : { confirm_real_call: false }
 
-      const response = await fetch(
-        `${API_BASE_URL}/api/actions/${encodeURIComponent(action.id)}/execute`,
+      const response = await apiFetch(
+        `/api/actions/${encodeURIComponent(action.id)}/execute`,
         {
           method: 'POST',
           headers: {
@@ -417,7 +422,8 @@ function App() {
             ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
           },
           body: JSON.stringify(requestBody),
-        }
+        },
+        csrfToken,
       )
 
       const result = await response.json()
@@ -437,12 +443,43 @@ function App() {
   }
 
   useEffect(() => {
-    void loadCalls()
-    void loadRoomChanges()
-    void loadActions()
+    let active = true
+    void apiFetch('/api/auth/session')
+      .then(async (response) => {
+        if (!response.ok) throw new Error('No active session')
+        return response.json() as Promise<{ csrf_token: string }>
+      })
+      .then((session) => {
+        if (!active) return
+        setCsrfToken(session.csrf_token)
+        setAuthStatus('authenticated')
+      })
+      .catch(() => {
+        if (active) setAuthStatus('anonymous')
+      })
+    return () => { active = false }
   }, [])
 
   useEffect(() => {
+    const onExpired = () => {
+      setCsrfToken('')
+      setAdminPassword('')
+      setAuthStatus('anonymous')
+      setLoginError('Your session expired. Log in again to continue.')
+    }
+    window.addEventListener('campusconnect:session-expired', onExpired)
+    return () => window.removeEventListener('campusconnect:session-expired', onExpired)
+  }, [])
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') return
+    void loadCalls()
+    void loadRoomChanges()
+    void loadActions()
+  }, [authStatus, csrfToken])
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') return
     if (activePage === 'Incidents') {
       loadIncidents()
     }
@@ -462,13 +499,53 @@ function App() {
     if (activePage === 'Approvals' || activePage === 'Action Queue') {
       loadActions()
     }
-  }, [activePage, organizerToken])
+  }, [activePage, authStatus, csrfToken])
 
   useEffect(() => {
-    if (activePage !== 'Action Queue' && activePage !== 'Approvals') return
-    const interval = window.setInterval(() => void loadActions(), 8000)
+    if (authStatus !== 'authenticated') return
+    const interval = window.setInterval(() => {
+      void loadActions()
+      void loadCalls()
+      void loadIncidents()
+      void loadRoomChanges()
+    }, 8000)
     return () => window.clearInterval(interval)
-  }, [activePage])
+  }, [authStatus, csrfToken])
+
+  async function handleLogin(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setLoginLoading(true)
+    setLoginError('')
+    try {
+      const response = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: adminPassword }),
+      })
+      const result = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(result.detail || 'Login failed. Check your password and try again.')
+      }
+      setCsrfToken(result.csrf_token)
+      setAdminPassword('')
+      setAuthStatus('authenticated')
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Could not log in.')
+    } finally {
+      setLoginLoading(false)
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' }, csrfToken)
+    } finally {
+      setCsrfToken('')
+      setAdminPassword('')
+      setAuthStatus('anonymous')
+      setActivePage('Event Intelligence')
+    }
+  }
 
   async function handleCreateCall(
     event: React.FormEvent<HTMLFormElement>
@@ -482,7 +559,7 @@ function App() {
       const result = await createOutboundCall(
         phoneNumber,
         participantName,
-        organizerToken
+        csrfToken
       )
       setCallResult(result)
 
@@ -508,7 +585,7 @@ function App() {
     setResponsesError('')
 
     try {
-      const data = await getParticipantResponses(organizerToken)
+      const data = await getParticipantResponses(csrfToken)
       setParticipantResponses(data)
     } catch (error) {
       setResponsesError(
@@ -538,7 +615,7 @@ function App() {
       }
       const result = await analyzeParticipantResponse(
         aiMessage,
-        organizerToken,
+        csrfToken,
         idempotencyKey
       )
       setAiResult(result)
@@ -572,6 +649,46 @@ function App() {
 
   const buttonClass =
     'rounded-md bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400'
+
+  if (authStatus === 'checking') {
+    return (
+      <main className="grid min-h-screen place-items-center bg-slate-950 text-slate-100">
+        <p role="status" className="text-sm text-slate-300">Checking administrator session…</p>
+      </main>
+    )
+  }
+
+  if (authStatus === 'anonymous') {
+    return (
+      <main className="grid min-h-screen place-items-center bg-slate-950 px-5 text-slate-100">
+        <section className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8 shadow-xl">
+          <h1 className="text-2xl font-semibold">CampusConnect</h1>
+          <p className="mt-2 text-sm text-slate-400">Sign in with the administrator password to open the organizer console.</p>
+          <form className="mt-6 space-y-4" onSubmit={handleLogin}>
+            <label className="block text-sm text-slate-300">
+              Administrator password
+              <input
+                type="password"
+                autoComplete="current-password"
+                required
+                value={adminPassword}
+                onChange={(event) => setAdminPassword(event.target.value)}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-white outline-none focus:border-cyan-400"
+              />
+            </label>
+            {loginError && <p role="alert" className="text-sm text-red-300">{loginError}</p>}
+            <button
+              type="submit"
+              disabled={loginLoading || !adminPassword}
+              className="w-full rounded-lg bg-cyan-500 px-4 py-3 font-medium text-slate-950 hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {loginLoading ? 'Signing in…' : 'Log in'}
+            </button>
+          </form>
+        </section>
+      </main>
+    )
+  }
 
   return (
     <div className="ops-console min-h-screen bg-slate-950 text-slate-100 md:flex">
@@ -613,9 +730,14 @@ function App() {
             <h2 className="mt-1 text-2xl font-semibold">{activePage}</h2>
           </div>
 
-          <span className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300">
-            Demo workspace
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300">
+              Demo workspace
+            </span>
+            <button type="button" onClick={() => void handleLogout()} className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-cyan-500 hover:text-white">
+              Log out
+            </button>
+          </div>
         </header>
 
         {/* OVERVIEW / OPS BOARD */}
@@ -756,8 +878,12 @@ function App() {
           </div>
         )}
 
+<<<<<<< HEAD
         {activePage === 'Notifications' && <Notifications organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
         {activePage === 'Event Intelligence' && <EventOperations organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
+=======
+        {activePage === 'Event Intelligence' && <EventOperations csrfToken={csrfToken} />}
+>>>>>>> 2a985ef (Implement password session authentication and event operations updates)
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
@@ -1721,7 +1847,7 @@ function App() {
                   {action.status.toLowerCase() === 'approved' &&
                     !action.execution && (
                       <div className="mt-5 space-y-3">
-                        {action.type === 'help_incident' && (
+                          {action.type === 'help_incident' && (
                           <div className="grid gap-3 sm:grid-cols-2">
                             <label className="text-sm text-slate-300">
                               Participant name
@@ -1763,7 +1889,7 @@ function App() {
                         >
                           {actionExecutingId === action.id
                             ? 'Executing...'
-                            : action.type === 'help_incident'
+                            : action.type === 'help_incident' || action.type === 'participant_call'
                             ? 'Start mock outbound call'
                             : 'Execute simulation'}
                         </button>

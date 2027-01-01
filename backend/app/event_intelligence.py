@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -16,10 +15,15 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-router = APIRouter(tags=["event intelligence"])
+from app.auth import require_authenticated_session
+
+router = APIRouter(
+    tags=["event intelligence"],
+    dependencies=[Depends(require_authenticated_session)],
+)
 DB_PATH = Path(os.getenv(
     "CAMPUSCONNECT_DB_PATH",
     str(Path(__file__).resolve().parent / "campusconnect.db"),
@@ -202,30 +206,6 @@ class RoomChangeCreate(BaseModel):
 class AcknowledgeRequest(BaseModel):
     # Retained for API compatibility; the server never trusts this caller-supplied identity.
     acknowledged_by: str = Field(default="team lead", min_length=1)
-
-
-def _require_organizer_token(token: str | None) -> str:
-    expected = os.getenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "").strip()
-    if not expected:
-        raise HTTPException(
-            status_code=503,
-            detail="Event Intelligence API is disabled until CAMPUSCONNECT_ORGANIZER_TOKEN is configured.",
-        )
-    if not token or not secrets.compare_digest(token, expected):
-        raise HTTPException(status_code=401, detail="A valid organizer token is required.")
-    return "organizer"
-
-
-def _require_event_organizer(
-    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
-) -> str:
-    """Protect every Event Intelligence route, including reads containing contact data."""
-    return _require_organizer_token(x_organizer_token)
-
-
-# FastAPI applies router dependencies to every route when the router is included
-# by the application. Direct service-level calls in unit tests remain unaffected.
-router.dependencies.append(Depends(_require_event_organizer))
 
 
 def parse_eta_minutes(text: str | None) -> int | None:
@@ -578,8 +558,78 @@ def record_dispatch_response(dispatch_id: str, data: DispatchResponse) -> dict[s
         })
         _write_json(db, "event_dispatches", dispatch_id, dispatch)
 
+        if dispatch.get("call_sid"):
+            call_row = db.execute(
+                "SELECT data FROM calls WHERE call_id=?", (dispatch["call_sid"],)
+            ).fetchone()
+            if call_row:
+                call_record = json.loads(call_row["data"])
+                if data.arrived:
+                    call_record["status"] = "Connected"
+                    call_record["voice_intent"] = "arrived"
+                elif eta is not None:
+                    call_record["status"] = "Waiting"
+                    call_record["voice_intent"] = "late_arrival"
+                    call_record["eta_minutes"] = eta
+                    call_record["eta_label"] = f"{eta} min"
+                elif data.needs_help:
+                    call_record["status"] = "Waiting"
+                    call_record["voice_intent"] = "help_request"
+                call_record["last_voice_message"] = data.message
+                call_record["updatedAt"] = now()
+                db.execute(
+                    "UPDATE calls SET data=? WHERE call_id=?",
+                    (json.dumps(call_record), dispatch["call_sid"]),
+                )
+
         incident = _read_json(db, "event_incidents", dispatch["incident_id"])
         if incident:
+            if data.needs_help:
+                team = _read_json(db, "event_teams", dispatch["team_id"])
+                participant = next(
+                    (person for person in (team or {}).get("participants", [])
+                     if person.get("id") == dispatch.get("participant_id")),
+                    None,
+                )
+                action_id = dispatch.get("participant_call_action_id")
+                participant_call = _read_json(db, "actions", action_id) if action_id else None
+                if not participant_call and participant:
+                    created = now()
+                    participant_call = {
+                        "id": "ACTION-" + uuid.uuid4().hex[:12].upper(),
+                        "type": "participant_call",
+                        "team_id": dispatch["team_id"],
+                        "team": team["name"],
+                        "team_name": team["name"],
+                        "participant_id": dispatch.get("participant_id"),
+                        "participant_name": participant["name"],
+                        "to_number": participant.get("phone"),
+                        "incident_id": incident["id"],
+                        "dispatch_id": dispatch["id"],
+                        "description": f"Call {participant['name']} from {team['name']} after requesting help.",
+                        "original_message": data.message,
+                        "status": "Pending",
+                        "created_at": created,
+                        "updated_at": created,
+                        "status_history": [{"status": "Pending", "timestamp": created}],
+                        "execution": None,
+                        "execution_history": [],
+                    }
+                    _write_json(db, "actions", participant_call["id"], participant_call)
+                    dispatch["participant_call_action_id"] = participant_call["id"]
+                    dispatch.setdefault("timeline", []).append({
+                        "event": "participant_call_approval_requested",
+                        "action_id": participant_call["id"],
+                        "at": now(),
+                    })
+                    dispatch["updated_at"] = now()
+                    _write_json(db, "event_dispatches", dispatch_id, dispatch)
+                    incident.setdefault("timeline", []).append({
+                        "event": "participant_call_approval_requested",
+                        "dispatch_id": dispatch_id,
+                        "action_id": participant_call["id"],
+                        "at": now(),
+                    })
             rows = db.execute(
                 "SELECT data FROM event_dispatches WHERE incident_id=?",
                 (incident["id"],),
@@ -628,6 +678,9 @@ def create_lead_followup(dispatch_id: str) -> dict[str, Any]:
                 "team_id": team["id"],
                 "team": team["name"],
                 "team_name": team["name"],
+                "incident_id": dispatch["incident_id"],
+                "participant_id": dispatch.get("participant_id"),
+                "participant_name": dispatch.get("participant_name"),
                 "dispatch_id": dispatch_id,
                 "description": (
                     f"Follow up with {team['lead_name']} about "
@@ -651,6 +704,16 @@ def create_lead_followup(dispatch_id: str) -> dict[str, Any]:
             })
             dispatch["updated_at"] = now()
             _write_json(db, "event_dispatches", dispatch_id, dispatch)
+            incident = _read_json(db, "event_incidents", dispatch["incident_id"])
+            if incident:
+                incident.setdefault("timeline", []).append({
+                    "event": "team_lead_followup_approval_requested",
+                    "dispatch_id": dispatch_id,
+                    "action_id": followup["id"],
+                    "at": now(),
+                })
+                incident["updated_at"] = now()
+                _write_json(db, "event_incidents", incident["id"], incident)
 
     return {
         "success": True,
@@ -734,9 +797,8 @@ def acknowledge_room_change(
     change_id: str,
     dispatch_id: str,
     data: AcknowledgeRequest,
-    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
 ) -> dict[str, Any]:
-    actor = _require_organizer_token(x_organizer_token)
+    actor = "organizer"
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         change = _read_json(db, "event_room_changes", change_id)

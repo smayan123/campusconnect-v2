@@ -22,13 +22,17 @@ Every response includes `X-Request-ID`. Voice and action execution logs include 
 
 ## Authentication
 
-Every route under /api/event, including GET routes, requires this header:
+Administrator authentication uses a password verifier in `CAMPUSCONNECT_ADMIN_PASSWORD_HASH`. Generate it in the backend directory with `python -m app.auth`; the command prompts for a password and prints a scrypt hash. The server does not accept a plaintext password configuration. Missing or invalid password configuration makes login fail closed with HTTP 503.
 
-**X-Organizer-Token: the value of CAMPUSCONNECT_ORGANIZER_TOKEN**
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /api/auth/login | Verify the administrator password and issue a server-side session cookie and CSRF token. |
+| GET | /api/auth/session | Restore a valid session and return its CSRF token and expiry. |
+| POST | /api/auth/logout | Invalidate the current server-side session. |
 
-Configure CAMPUSCONNECT_ORGANIZER_TOKEN in the backend environment. The API fails closed with HTTP 503 when the server token is not configured. Missing or incorrect request tokens return HTTP 401.
+All organizer APIs, including every `/api/event/*` endpoint and read-only organizer data, require the HttpOnly session cookie. State-changing cookie-authenticated requests require `X-CSRF-Token` and an allowed `Origin`. The frontend sends cookies with `credentials: include` and keeps the CSRF token only in memory. Sessions are stored in SQLite and expire according to `AUTH_SESSION_TTL_SECONDS` (default 8 hours).
 
-The dashboard asks the organizer to enter the token and sends it in the header. It remains in page memory only; do not expose it through a VITE_ environment variable or commit it.
+Twilio webhook authentication stays independent: POST voice callbacks require a valid `X-Twilio-Signature` and do not require a browser session.
 
 ## Event and team data
 

@@ -4,7 +4,6 @@ from collections import deque
 from contextvars import ContextVar
 import anyio
 import hashlib
-import secrets
 import json
 import logging
 import os
@@ -22,6 +21,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from twilio.request_validator import RequestValidator
 
+from app import auth
+from app.auth import AuthenticatedSession, require_authenticated_session
 from app.ai.agent import process_participant_response
 from app.ai.voice_handler import (
     build_voice_greeting,
@@ -32,26 +33,6 @@ from app.twilio_service import MOCK_CALLS, start_outbound_call
 from app import event_intelligence
 
 event_intelligence_router = event_intelligence.router
-
-
-def require_organizer_token(
-    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
-) -> str:
-    """Protect legacy state-changing APIs in deployed environments."""
-    expected = os.getenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "").strip()
-    environment = os.getenv("APP_ENV", "development").lower()
-    if not expected:
-        if environment in {"production", "prod"}:
-            raise HTTPException(
-                status_code=503,
-                detail="Organizer authentication is not configured.",
-            )
-        return "development"
-    if not x_organizer_token or not secrets.compare_digest(
-        x_organizer_token, expected
-    ):
-        raise HTTPException(status_code=401, detail="A valid organizer token is required.")
-    return "organizer"
 
 
 def find_voice_outcome_by_idempotency_key(idempotency_key: str) -> dict | None:
@@ -97,6 +78,7 @@ logger.addFilter(RequestContextFilter())
 async def lifespan(_: FastAPI):
     # Initialize persisted schemas at application startup, not module import.
     initialize_database()
+    auth.init_db()
     event_intelligence.init_db()
     yield
 
@@ -109,19 +91,10 @@ app = FastAPI(
 )
 
 app.include_router(event_intelligence_router)
+app.include_router(auth.router)
 
 def configured_cors_origins() -> list[str]:
-    """Return configured frontend origins, retaining localhost only in development."""
-    origins = [
-        origin.strip()
-        for origin in os.getenv("FRONTEND_ORIGIN", "").split(",")
-        if origin.strip()
-    ]
-    if not origins:
-        origins = ["http://localhost:5173"]
-    if os.getenv("APP_ENV", "development").lower() in {"development", "dev", "test"}:
-        origins.extend(["http://localhost:5173", "http://127.0.0.1:5173"])
-    return list(dict.fromkeys(origins))
+    return auth.configured_origins()
 
 
 app.add_middleware(
@@ -886,7 +859,7 @@ def health():
     return {"status": "healthy"}
 
 
-@app.get("/api/calls")
+@app.get("/api/calls", dependencies=[Depends(require_authenticated_session)])
 def get_calls(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -897,7 +870,7 @@ def get_calls(
     return rows
 
 
-@app.get("/api/voice/outcomes")
+@app.get("/api/voice/outcomes", dependencies=[Depends(require_authenticated_session)])
 def get_voice_outcomes(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -908,7 +881,7 @@ def get_voice_outcomes(
     return rows
 
 
-@app.get("/api/voice/sessions")
+@app.get("/api/voice/sessions", dependencies=[Depends(require_authenticated_session)])
 def get_voice_sessions(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -934,7 +907,74 @@ def _store_action_in_db(connection: sqlite3.Connection, action: dict) -> None:
     )
 
 
-@app.get("/api/actions")
+def _record_event_action_transition(
+    connection: sqlite3.Connection,
+    action: dict,
+    event_name: str,
+    at: str,
+    **details,
+) -> None:
+    """Persist linked event incident/dispatch audit data in the action transaction."""
+    incident_id = action.get("incident_id")
+    if not incident_id:
+        return
+    row = connection.execute(
+        "SELECT data FROM event_incidents WHERE id=?", (incident_id,)
+    ).fetchone()
+    if not row:
+        return
+    incident = json.loads(row["data"])
+    incident.setdefault("timeline", []).append({
+        "event": event_name,
+        "action_id": action["id"],
+        "at": at,
+        **details,
+    })
+    incident["updated_at"] = at
+    if action.get("type") == "team_lead_followup" and event_name == "action_execution_completed":
+        # A lead follow-up is complete, but the participant's arrival is not confirmed.
+        if incident.get("status") not in {"arrived", "resolved"}:
+            incident["status"] = "followup_completed"
+    if action.get("type") == "participant_call" and event_name == "action_execution_started":
+        if incident.get("status") not in {"arrived", "resolved"}:
+            incident["status"] = "contact_pending"
+    connection.execute(
+        "UPDATE event_incidents SET data=? WHERE id=?",
+        (json.dumps(incident), incident_id),
+    )
+
+    dispatch_id = action.get("dispatch_id")
+    if dispatch_id:
+        dispatch_row = connection.execute(
+            "SELECT data FROM event_dispatches WHERE id=?", (dispatch_id,)
+        ).fetchone()
+        if dispatch_row:
+            dispatch = json.loads(dispatch_row["data"])
+            dispatch.setdefault("timeline", []).append({
+                "event": event_name,
+                "action_id": action["id"],
+                "at": at,
+                **details,
+            })
+            dispatch["updated_at"] = at
+          
+            if details.get("call_sid"):
+                dispatch["call_sid"] = details["call_sid"]
+            if event_name == "action_execution_failed" and action.get("type") == "participant_call":
+                dispatch["status"] = "needs_help"
+                if incident.get("status") == "contact_pending":
+                    incident["status"] = "needs_help"
+                    connection.execute(
+                        "UPDATE event_incidents SET data=? WHERE id=?",
+                        (json.dumps(incident), incident_id),
+                    )
+            connection.execute(
+                "UPDATE event_dispatches SET data=? WHERE id=?",
+                (json.dumps(dispatch), dispatch_id),
+            )
+
+
+@app.get("/api/actions", dependencies=[Depends(require_authenticated_session)])
 def get_actions(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -957,7 +997,7 @@ def get_actions(
     return page
 
 
-@app.get("/api/incidents")
+@app.get("/api/incidents", dependencies=[Depends(require_authenticated_session)])
 def get_incidents(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -968,7 +1008,7 @@ def get_incidents(
     return rows
 
 
-@app.get("/api/room-changes")
+@app.get("/api/room-changes", dependencies=[Depends(require_authenticated_session)])
 def get_room_changes(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -982,7 +1022,7 @@ def get_room_changes(
 @app.post("/api/room-changes")
 def create_room_change(
     data: RoomChangeCreate,
-    _: str = Depends(require_organizer_token),
+    _: AuthenticatedSession = Depends(require_authenticated_session),
 ):
     if not data.team.strip() or not data.current.strip() or not data.requested.strip():
         raise HTTPException(
@@ -1008,7 +1048,7 @@ def create_room_change(
 def update_room_change_status(
     room_change_id: str,
     data: RoomChangeUpdate,
-    _: str = Depends(require_organizer_token),
+    _: AuthenticatedSession = Depends(require_authenticated_session),
 ):
     room_changes = get_room_change_records()
     room_change = next(
@@ -1024,7 +1064,7 @@ def update_room_change_status(
     return {"success": True, "room_change": room_change}
 
 
-@app.get("/api/actions/{action_id}")
+@app.get("/api/actions/{action_id}", dependencies=[Depends(require_authenticated_session)])
 def get_action(action_id: str):
     # Query SQLite directly; a lookup must not clear/replace the shared cache.
     with get_db_connection() as connection:
@@ -1041,7 +1081,7 @@ def get_action(action_id: str):
 def update_action_status(
     action_id: str,
     data: ActionStatusUpdate,
-    _: str = Depends(require_organizer_token),
+    _: AuthenticatedSession = Depends(require_authenticated_session),
 ):
     # BEGIN IMMEDIATE serializes the read/check/write across request threads
     # and server workers. This also finds event follow-ups without a prior GET.
@@ -1073,6 +1113,14 @@ def update_action_status(
                 "timestamp": updated_at,
             })
             _store_action_in_db(connection, action)
+            if requested_status in {"Approved", "Rejected"}:
+                _record_event_action_transition(
+                    connection,
+                    action,
+                    "approval_granted" if requested_status == "Approved" else "approval_rejected",
+                    updated_at,
+                    status=requested_status,
+                )
 
     return {
         "success": True,
@@ -1112,6 +1160,14 @@ def _complete_action_execution(
                 "timestamp": completed_at,
             })
             _store_action_in_db(connection, latest)
+            _record_event_action_transition(
+                connection,
+                latest,
+                "action_execution_completed",
+                completed_at,
+                status="Completed",
+                call_sid=execution_record.get("call_sid"),
+            )
     return latest
 
 
@@ -1155,6 +1211,9 @@ def _fail_action_execution(
                 "timestamp": failed_at,
             })
             _store_action_in_db(connection, latest)
+            _record_event_action_transition(
+                connection, latest, "action_execution_failed", failed_at, status="Failed"
+            )
     return latest
 
 
@@ -1162,7 +1221,7 @@ def _fail_action_execution(
 def execute_action(
     action_id: str,
     data: ActionExecuteRequest | None = None,
-    _: str = Depends(require_organizer_token),
+    _: AuthenticatedSession = Depends(require_authenticated_session),
 ):
     data = data or ActionExecuteRequest()
     logger.info("Action execution requested", extra={"action_id": action_id})
@@ -1188,7 +1247,7 @@ def execute_action(
 
     supported_types = {
         "help_incident", "team_notification", "organizer_review",
-        "team_lead_followup", "late_arrival_update",
+        "team_lead_followup", "late_arrival_update", "participant_call",
     }
 
     # Claim the execution atomically and give this worker a unique fencing token.
@@ -1203,6 +1262,11 @@ def execute_action(
                 raise HTTPException(
                     status_code=400,
                     detail=f"Unsupported action type: {action.get('type')}",
+                )
+            if action.get("type") == "participant_call" and not MOCK_CALLS:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Participant calls are restricted to mock mode.",
                 )
             if action["status"] != "Approved":
                 raise HTTPException(
@@ -1229,15 +1293,27 @@ def execute_action(
                 "timestamp": started_at,
             })
             _store_action_in_db(connection, action)
+            _record_event_action_transition(
+                connection, action, "action_execution_started", started_at, status="Executing"
+            )
 
     logger.info("Action execution claimed", extra={"action_id": action_id})
     mock_call_record = None
     action_type = action["type"]
-    if action_type == "help_incident" and to_number:
+    if action_type in {"help_incident", "participant_call"}:
+        to_number = to_number or (action.get("to_number") or "").strip()
+        participant_name = action.get("participant_name") or participant_name
+    if action_type == "participant_call" and not to_number:
+        failure_message = "Participant call action has no configured participant number."
+        _fail_action_execution(action_id, execution_token, failure_message)
+        raise HTTPException(status_code=409, detail=failure_message)
+
+    if action_type in {"help_incident", "participant_call"} and to_number:
         try:
             call_result = start_outbound_call(
                 to_number=to_number,
                 participant_name=participant_name,
+                idempotency_key=action_id,
             )
             if not call_result.get("success") or call_result.get("mode") != "mock":
                 raise RuntimeError(
@@ -1259,6 +1335,9 @@ def execute_action(
                 "phoneNumber": to_number,
                 "createdAt": now,
                 "mode": "mock",
+                "incident_id": action.get("incident_id"),
+                "action_id": action_id,
+                "participant_id": action.get("participant_id"),
             }
             save_call(mock_call_record)
         except Exception as error:
@@ -1270,7 +1349,7 @@ def execute_action(
             f"Mock outbound call queued for {participant_name}. "
             "No real-world call was placed."
         )
-    elif action_type == "help_incident":
+    elif action_type in {"help_incident", "participant_call"}:
         outcome = (
             "Simulation successful: assistance request for "
             f"{action.get('room_number') or 'an unspecified location'} "
@@ -1321,7 +1400,7 @@ def execute_action(
 @app.post("/api/calls/outbound")
 def create_outbound_call(
     data: OutboundCallRequest,
-    _: str = Depends(require_organizer_token),
+    _: AuthenticatedSession = Depends(require_authenticated_session),
 ):
     if not MOCK_CALLS:
         raise HTTPException(status_code=409, detail="Direct real calls are disabled. Create and approve an Action Queue item first.")
@@ -1354,7 +1433,7 @@ def create_outbound_call(
 def participant_response(
     data: ParticipantMessage,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    _: str = Depends(require_organizer_token),
+    _: AuthenticatedSession = Depends(require_authenticated_session),
 ):
     if not idempotency_key:
         if os.getenv("APP_ENV", "development").lower() in {"production", "prod"}:
@@ -1390,7 +1469,7 @@ def participant_response(
     return saved_result
 
 
-@app.get("/api/participant-responses")
+@app.get("/api/participant-responses", dependencies=[Depends(require_authenticated_session)])
 def get_participant_responses(
     response: Response = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,

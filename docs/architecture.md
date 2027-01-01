@@ -46,8 +46,9 @@ The defaults can be changed with EVENT_DISPATCH_QUEUE_TTL_SECONDS and EVENT_DISP
 
 ## Authorization and data handling
 
-- Every /api/event route, including GET routes, requires X-Organizer-Token.
-- The backend compares this header to CAMPUSCONNECT_ORGANIZER_TOKEN using constant-time comparison.
+- Administrator login verifies a locally configured scrypt password hash and issues a random, HttpOnly session cookie.
+- Session identifiers are stored hashed in SQLite with server-side expiry. Organizer API writes require an in-memory CSRF token and an allowed Origin.
+- Every `/api/event/*` route and other organizer-only API requires the same session dependency. Twilio webhooks remain authenticated independently by signature validation.
 - Missing server configuration fails closed with HTTP 503; missing or invalid request credentials return HTTP 401.
 - The dashboard keeps the token in component memory and sends it as a request header. It must not be exposed through a client-side build-time environment variable.
 - Inbound Twilio voice callbacks validate X-Twilio-Signature; mock mode does not disable validation.

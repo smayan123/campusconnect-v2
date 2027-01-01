@@ -1,7 +1,37 @@
 
+const defaultApiHost = typeof window === 'undefined'
+  ? '127.0.0.1'
+  : window.location.hostname
+
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
-).replace(/\/+$/, '');
+  import.meta.env.VITE_API_BASE_URL || `http://${defaultApiHost}:8000`
+).replace(/\/+$/, '')
+
+export function apiFetch(
+  path: string,
+  init: RequestInit = {},
+  csrfToken = '',
+): Promise<Response> {
+  const headers = new Headers(init.headers)
+  const method = (init.method || 'GET').toUpperCase()
+  if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(method) && csrfToken) {
+    headers.set('X-CSRF-Token', csrfToken)
+  }
+  return fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers,
+    credentials: 'include',
+  }).then((response) => {
+    if (
+      response.status === 401 &&
+      path !== '/api/auth/login' &&
+      path !== '/api/auth/session'
+    ) {
+      window.dispatchEvent(new Event('campusconnect:session-expired'))
+    }
+    return response
+  })
+}
 
 export interface CallRecord {
   id: string;
@@ -42,10 +72,8 @@ export interface ActionRecord {
   created_at: string;
 }
 
-export async function getCalls(organizerToken = ''): Promise<CallRecord[]> {
-  const response = await fetch(`${API_BASE_URL}/api/calls`, {
-    headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
-  });
+export async function getCalls(csrfToken = ''): Promise<CallRecord[]> {
+  const response = await apiFetch('/api/calls', {}, csrfToken);
 
   if (!response.ok) {
     throw new Error('Failed to fetch calls');
@@ -57,16 +85,13 @@ export async function getCalls(organizerToken = ''): Promise<CallRecord[]> {
 export async function createOutboundCall(
   to_number: string,
   participant_name: string,
-  organizerToken = ''
+  csrfToken = ''
 ): Promise<OutboundCallResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/calls/outbound`, {
+  const response = await apiFetch('/api/calls/outbound', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ to_number, participant_name }),
-  });
+  }, csrfToken);
 
   if (!response.ok) {
     throw new Error('Failed to create call');
@@ -77,18 +102,17 @@ export async function createOutboundCall(
 
 export async function analyzeParticipantResponse(
   message: string,
-  organizerToken = '',
+  csrfToken = '',
   idempotencyKey = ''
 ): Promise<ParticipantAnalysis> {
-  const response = await fetch(`${API_BASE_URL}/api/participant-response`, {
+  const response = await apiFetch('/api/participant-response', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
       ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
     },
     body: JSON.stringify({ message }),
-  });
+  }, csrfToken);
 
   if (!response.ok) {
     throw new Error('Failed to analyze participant response');
@@ -97,10 +121,8 @@ export async function analyzeParticipantResponse(
   return response.json();
 }
 
-export async function getParticipantResponses(organizerToken = ''): Promise<ParticipantAnalysis[]> {
-  const response = await fetch(`${API_BASE_URL}/api/participant-responses`, {
-    headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
-  });
+export async function getParticipantResponses(csrfToken = ''): Promise<ParticipantAnalysis[]> {
+  const response = await apiFetch('/api/participant-responses', {}, csrfToken);
 
   if (!response.ok) {
     throw new Error('Failed to fetch participant responses');
@@ -109,10 +131,8 @@ export async function getParticipantResponses(organizerToken = ''): Promise<Part
   return response.json();
 }
 
-export async function getActions(organizerToken = ''): Promise<ActionRecord[]> {
-  const response = await fetch(`${API_BASE_URL}/api/actions`, {
-    headers: organizerToken ? { 'X-Organizer-Token': organizerToken } : undefined,
-  });
+export async function getActions(csrfToken = ''): Promise<ActionRecord[]> {
+  const response = await apiFetch('/api/actions', {}, csrfToken);
 
   if (!response.ok) {
     throw new Error('Failed to fetch actions');

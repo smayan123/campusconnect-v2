@@ -2,13 +2,14 @@ import pytest
 from fastapi.testclient import TestClient
 from twilio.request_validator import RequestValidator
 
-from app import event_intelligence, main
+from app import auth, event_intelligence, main
 from app.ai.agent import parse_eta_minutes, process_participant_response
 
 
 @pytest.fixture
 def isolated_database(tmp_path, monkeypatch):
     database_path = tmp_path / "voice-test.db"
+    monkeypatch.setattr(auth, "DATABASE_PATH", database_path)
     monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
     monkeypatch.setattr(main, "DATABASE_PATH", database_path)
     event_intelligence.init_db()

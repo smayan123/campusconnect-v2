@@ -1,19 +1,20 @@
 import asyncio
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
 
-from app import event_intelligence as event
+from app import auth, event_intelligence as event
 from app import main
+from conftest import TEST_ORIGIN, configure_test_auth, login_test_client
 
 
 @pytest.fixture
 def isolated_database(tmp_path, monkeypatch):
     database_path = tmp_path / "campusconnect-test.db"
-    monkeypatch.setattr(event, "DB_PATH", database_path)
-    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+    configure_test_auth(monkeypatch, database_path)
     event.init_db()
     main.initialize_database()
     return database_path
@@ -174,6 +175,114 @@ def test_action_execution_is_claimed_once_under_concurrency(isolated_database):
     assert len(persisted["execution_history"]) == 1
 
 
+def test_needs_help_participant_call_approval_execution_and_arrival_are_persisted(
+    isolated_database, monkeypatch
+):
+    monkeypatch.setattr(main, "MOCK_CALLS", True)
+    incident, dispatch = _create_team12_incident()
+    response = event.record_dispatch_response(
+        dispatch["id"],
+        event.DispatchResponse(message="I need help", needs_help=True),
+    )
+    action_id = response["dispatch"]["participant_call_action_id"]
+    action = event.get_row("actions", action_id)
+    assert action["incident_id"] == incident["id"]
+    assert action["participant_id"] == "P12-B"
+    assert action["status"] == "Pending"
+
+    main.update_action_status(action_id, main.ActionStatusUpdate(status="Approved"))
+    approved_incident = event.get_row("event_incidents", incident["id"])
+    assert approved_incident["timeline"][-1]["event"] == "approval_granted"
+    assert approved_incident["timeline"][-1]["action_id"] == action_id
+
+    result = main.execute_action(action_id)
+    call = main.find_call_by_sid(result["mock_call"]["call_sid"])
+    assert call["incident_id"] == incident["id"]
+    assert call["participant_id"] == "P12-B"
+    assert call["action_id"] == action_id
+    assert call["mode"] == "mock"
+    assert result["action"]["status"] == "Completed"
+    with pytest.raises(HTTPException) as duplicate_execution:
+        main.execute_action(action_id)
+    assert duplicate_execution.value.status_code == 409
+    assert len(main.get_calls()) == 1
+
+    persisted_incident = event.get_row("event_incidents", incident["id"])
+    assert persisted_incident["status"] == "contact_pending"
+    assert any(
+        entry["event"] == "action_execution_completed"
+        and entry.get("call_sid") == call["call_sid"]
+        for entry in persisted_incident["timeline"]
+    )
+
+    eta_result = event.record_dispatch_response(
+        dispatch["id"], event.DispatchResponse(message="20 minutes", eta="20 minutes")
+    )
+    assert eta_result["incident"]["status"] == "eta_received"
+    assert main.find_call_by_sid(call["call_sid"])["eta_minutes"] == 20
+    arrived = event.record_dispatch_response(
+        dispatch["id"], event.DispatchResponse(message="Here", arrived=True)
+    )
+    assert arrived["incident"]["status"] == "arrived"
+    assert main.find_call_by_sid(call["call_sid"])["status"] == "Connected"
+    assert arrived["incident"]["timeline"][-1]["status"] == "arrived"
+
+
+def test_team_lead_followup_transitions_are_audited_without_resolving_incident(
+    isolated_database,
+):
+    incident, dispatch = _create_team12_incident()
+    event.record_dispatch_response(
+        dispatch["id"], event.DispatchResponse(message="I need help", needs_help=True)
+    )
+    action = event.create_lead_followup(dispatch["id"])["organizer_action"]
+    main.update_action_status(action["id"], main.ActionStatusUpdate(status="Approved"))
+    completed = main.execute_action(action["id"])["action"]
+    saved_incident = event.get_row("event_incidents", incident["id"])
+    event_names = [entry["event"] for entry in saved_incident["timeline"]]
+    assert completed["status"] == "Completed"
+    assert "approval_granted" in event_names
+    assert "action_execution_started" in event_names
+    assert "action_execution_completed" in event_names
+    assert saved_incident["status"] == "followup_completed"
+
+
+def test_rejected_participant_call_is_persisted_and_cannot_execute(isolated_database):
+    incident, dispatch = _create_team12_incident()
+    response = event.record_dispatch_response(
+        dispatch["id"], event.DispatchResponse(message="Help", needs_help=True)
+    )
+    action_id = response["dispatch"]["participant_call_action_id"]
+    calls_before = len(main.get_calls())
+    main.update_action_status(action_id, main.ActionStatusUpdate(status="Rejected"))
+    with pytest.raises(HTTPException) as exc:
+        main.execute_action(action_id)
+    assert exc.value.status_code == 409
+    saved = event.get_row("event_incidents", incident["id"])
+    assert any(
+        entry["event"] == "approval_rejected" and entry["action_id"] == action_id
+        for entry in saved["timeline"]
+    )
+    assert len(main.get_calls()) == calls_before
+
+
+def test_duplicate_needs_help_response_reuses_participant_call_action(isolated_database):
+    incident, dispatch = _create_team12_incident()
+    first = event.record_dispatch_response(
+        dispatch["id"], event.DispatchResponse(message="Help", needs_help=True)
+    )
+    second = event.record_dispatch_response(
+        dispatch["id"], event.DispatchResponse(message="Still need help", needs_help=True)
+    )
+    actions = [
+        action for action in event.all_rows("actions")
+        if action.get("incident_id") == incident["id"]
+        and action.get("type") == "participant_call"
+    ]
+    assert first["dispatch"]["participant_call_action_id"] == second["dispatch"]["participant_call_action_id"]
+    assert len(actions) == 1
+
+
 
 def test_empty_initial_voice_response_is_persisted_for_organizer_review(isolated_database, monkeypatch):
     async def skip_webhook_validation(_request):
@@ -260,50 +369,25 @@ def test_arrived_dispatch_is_terminal_for_later_vague_responses(isolated_databas
     assert result["organizer_action_required"] is False
 
 
-def test_room_ack_requires_organizer_secret_and_ignores_claimed_identity(isolated_database, monkeypatch):
-    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "test-organizer-secret")
+def test_room_ack_ignores_claimed_identity(isolated_database):
     event.seed_demo()
     change = event.create_room_change(event.RoomChangeCreate(old_room="A-204", new_room="B-101"))
     notification = change["dispatches"][0]
 
-    with pytest.raises(HTTPException) as exc:
-        event.acknowledge_room_change(
-            change["id"], notification["id"],
-            event.AcknowledgeRequest(acknowledged_by="attacker"),
-            x_organizer_token="wrong-token",
-        )
-    assert exc.value.status_code == 401
-
     acknowledged = event.acknowledge_room_change(
         change["id"], notification["id"],
         event.AcknowledgeRequest(acknowledged_by="attacker"),
-        x_organizer_token="test-organizer-secret",
     )
     assert acknowledged["dispatches"][0]["acknowledged_by"] == "organizer"
 
 
-def test_room_ack_fails_closed_when_organizer_secret_is_not_configured(isolated_database, monkeypatch):
-    monkeypatch.delenv("CAMPUSCONNECT_ORGANIZER_TOKEN", raising=False)
+def test_replayed_old_ack_cannot_revert_a_newer_room_assignment(isolated_database):
     event.seed_demo()
-    change = event.create_room_change(event.RoomChangeCreate(old_room="A-204", new_room="B-101"))
-
-    with pytest.raises(HTTPException) as exc:
-        event.acknowledge_room_change(
-            change["id"], change["dispatches"][0]["id"], event.AcknowledgeRequest()
-        )
-    assert exc.value.status_code == 503
-
-
-def test_replayed_old_ack_cannot_revert_a_newer_room_assignment(isolated_database, monkeypatch):
-    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "test-organizer-secret")
-    event.seed_demo()
-    token = "test-organizer-secret"
 
     old_change = event.create_room_change(event.RoomChangeCreate(old_room="A-204", new_room="B-101"))
     for item in old_change["dispatches"]:
         event.acknowledge_room_change(
             old_change["id"], item["id"], event.AcknowledgeRequest(),
-            x_organizer_token=token,
         )
     assert event.get_row("event_teams", "TEAM-12")["room"] == "B-101"
 
@@ -311,14 +395,12 @@ def test_replayed_old_ack_cannot_revert_a_newer_room_assignment(isolated_databas
     for item in new_change["dispatches"]:
         event.acknowledge_room_change(
             new_change["id"], item["id"], event.AcknowledgeRequest(),
-            x_organizer_token=token,
         )
     assert event.get_row("event_teams", "TEAM-12")["room"] == "C-300"
 
     event.acknowledge_room_change(
         old_change["id"], old_change["dispatches"][0]["id"],
         event.AcknowledgeRequest(acknowledged_by="forged identity"),
-        x_organizer_token=token,
     )
     assert event.get_row("event_teams", "TEAM-12")["room"] == "C-300"
 
@@ -496,6 +578,7 @@ def test_application_startup_initializes_both_database_schemas(tmp_path, monkeyp
     from fastapi.testclient import TestClient
 
     database_path = tmp_path / "startup.db"
+    monkeypatch.setattr(auth, "DATABASE_PATH", database_path)
     monkeypatch.setattr(event, "DB_PATH", database_path)
     monkeypatch.setattr(main, "DATABASE_PATH", database_path)
 
@@ -581,41 +664,38 @@ def test_needs_help_dispatch_does_not_expire_automatically(isolated_database):
     assert event.get_row("event_dispatches", dispatch["id"])["status"] == "needs_help"
 
 
-def test_event_intelligence_http_routes_require_organizer_token(
+def test_event_intelligence_http_routes_require_authenticated_session(
     isolated_database, monkeypatch
 ):
     from fastapi.testclient import TestClient
 
-    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "event-test-secret")
     with TestClient(main.app) as client:
         assert client.get("/api/event/teams").status_code == 401
-        assert client.get(
-            "/api/event/teams",
-            headers={"X-Organizer-Token": "wrong-secret"},
-        ).status_code == 401
-
+        login_test_client(client)
         response = client.get(
             "/api/event/teams",
-            headers={"X-Organizer-Token": "event-test-secret"},
         )
         assert response.status_code == 200
         assert response.json() == []
 
         summary = client.get(
             "/api/event/summary",
-            headers={"X-Organizer-Token": "event-test-secret"},
         )
         assert summary.status_code == 200
 
 
-def test_event_intelligence_http_routes_fail_closed_without_server_token(
+def test_event_intelligence_http_routes_fail_closed_without_password_hash(
     isolated_database, monkeypatch
 ):
     from fastapi.testclient import TestClient
 
-    monkeypatch.delenv("CAMPUSCONNECT_ORGANIZER_TOKEN", raising=False)
+    monkeypatch.delenv("CAMPUSCONNECT_ADMIN_PASSWORD_HASH", raising=False)
     with TestClient(main.app) as client:
-        response = client.get("/api/event/teams")
+        response = client.post(
+            "/api/auth/login",
+            json={"password": os.environ["CAMPUSCONNECT_TEST_PASSWORD"]},
+            headers={"Origin": TEST_ORIGIN},
+        )
     assert response.status_code == 503
 
 
@@ -648,7 +728,6 @@ def test_event_intelligence_lists_are_paginated_and_keep_array_responses(
 ):
     from fastapi.testclient import TestClient
 
-    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "pagination-secret")
     event.seed_demo()
     for index in range(2):
         incident = event.create_incident(event.IncidentCreate(
@@ -664,15 +743,15 @@ def test_event_intelligence_lists_are_paginated_and_keep_array_responses(
             affected_team_ids=[],
         ))
 
-    headers = {"X-Organizer-Token": "pagination-secret"}
     with TestClient(main.app) as client:
+        login_test_client(client)
         for endpoint in (
             "/api/event/teams",
             "/api/event/incidents",
             "/api/event/dispatches",
             "/api/event/room-changes",
         ):
-            response = client.get(f"{endpoint}?limit=1&offset=1", headers=headers)
+            response = client.get(f"{endpoint}?limit=1&offset=1")
             assert response.status_code == 200
             assert isinstance(response.json(), list)
             assert len(response.json()) == 1

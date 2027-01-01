@@ -25,6 +25,7 @@ MOCK_CALLS = os.getenv("MOCK_CALLS", "true").lower() == "true"
 def start_outbound_call(
     to_number: str,
     participant_name: str = "Participant",
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """
     Start a simulated call by default.
@@ -36,7 +37,11 @@ def start_outbound_call(
         return {
             "success": True,
             "mode": "mock",
-            "call_sid": f"MOCK-CALL-{uuid.uuid4().hex.upper()}",
+            "call_sid": (
+                f"MOCK-CALL-{uuid.uuid5(uuid.NAMESPACE_URL, idempotency_key).hex.upper()}"
+                if idempotency_key
+                else f"MOCK-CALL-{uuid.uuid4().hex.upper()}"
+            ),
             "to": to_number,
             "participant": participant_name,
             "status": "queued",

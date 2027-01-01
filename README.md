@@ -10,6 +10,7 @@ The current repository contains a working MVP built around synthetic event data.
 
 - FastAPI backend with persistent SQLite state.
 - React, TypeScript, and Vite operations dashboard.
+- Password-based administrator login with server-side SQLite sessions and CSRF protection.
 - Event Intelligence workflows for seeding demo teams, creating incidents, queuing participant dispatches, and recording simulated responses.
 - Idempotent dispatch creation with race-safe SQLite transactions.
 - Automatic expiry for unattended queued dispatches (15-minute default) and ETA dispatches (reported ETA plus a 5-minute grace period). Help and clarification states remain open for organizer attention.
@@ -50,12 +51,14 @@ From the repository root:
 
 ~~~bash
 cp .env.example .env
-# Set a long random CAMPUSCONNECT_ORGANIZER_TOKEN in .env.
 cd backend
 python -m venv .venv
 # macOS/Linux: source .venv/bin/activate
 # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+# Generate the administrator password hash; copy the printed hash into
+# CAMPUSCONNECT_ADMIN_PASSWORD_HASH in the root .env file.
+python -m app.auth
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file ../.env
 ~~~
 
@@ -71,7 +74,7 @@ npm ci
 npm run dev
 ~~~
 
-Open the Vite URL shown in the terminal. Enter the same organizer token configured in the backend to load and operate the Event Intelligence dashboard. The token is kept in page memory and is not stored in a VITE_ variable.
+Open the Vite URL shown in the terminal and sign in with the administrator password used to generate the configured hash. The password and CSRF token are kept in memory only; the browser receives an HttpOnly session cookie. No password or session identifier is stored in web storage or a Vite variable.
 
 ## Verify changes
 
@@ -92,8 +95,9 @@ npm run build
 ## API and security
 
 - The Event Intelligence API is mounted at /api/event; it does not use an /api/v1 prefix.
-- Every Event Intelligence route, including GET routes that return participant and team contact details, requires X-Organizer-Token.
-- Configure CAMPUSCONNECT_ORGANIZER_TOKEN in the backend environment. An unset server token fails closed with HTTP 503; a missing or incorrect request token returns HTTP 401.
+- Organizer APIs require a valid server-side browser session. Configure CAMPUSCONNECT_ADMIN_PASSWORD_HASH locally; login fails closed with HTTP 503 if it is unset.
+- Session cookies are HttpOnly and SameSite=Strict, Secure by default in production, and expire after AUTH_SESSION_TTL_SECONDS. State-changing cookie-authenticated requests require a CSRF token and an allowed Origin.
+- Twilio webhooks remain separate and require valid X-Twilio-Signature validation.
 - Inbound Twilio voice callbacks validate X-Twilio-Signature using TWILIO_AUTH_TOKEN and PUBLIC_BASE_URL. Synchronous database and processing work runs on AnyIO worker threads, not the asyncio event loop.
 - List endpoints accept limit and offset (default limit 50, maximum 200) and return X-Total-Count, X-Limit, and X-Offset headers while keeping the existing JSON-array response body.
 - Event Intelligence routes are rate-limited per client IP (default 120 requests per 60 seconds per application worker); the in-memory limiter is a demo safeguard, not a shared multi-worker production limiter.
