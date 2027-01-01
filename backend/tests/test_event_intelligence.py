@@ -170,7 +170,7 @@ def test_room_notification_retries_lead_once_then_team_members_without_real_call
         result = event.attempt_room_notification(
             change["id"],
             dispatch_id,
-            event.RoomNotificationAttempt(outcome="no_answer"),
+            event.RoomNotificationAttempt(outcome="no_answer", force=True),
         )
         outcomes.append(result["dispatch"]["notification_attempts"][-1]["recipient_name"])
 
@@ -187,7 +187,7 @@ def test_room_notification_retries_lead_once_then_team_members_without_real_call
     terminal = event.attempt_room_notification(
         change["id"],
         dispatch_id,
-        event.RoomNotificationAttempt(outcome="acknowledged"),
+        event.RoomNotificationAttempt(outcome="acknowledged", force=True),
     )
     assert len(terminal["dispatch"]["notification_attempts"]) == 5
     assert terminal["dispatch"]["status"] == "unreachable"
@@ -206,7 +206,7 @@ def test_room_notification_acknowledgement_completes_reserved_room_move(isolated
     result = event.attempt_room_notification(
         change["id"],
         dispatch_id,
-        event.RoomNotificationAttempt(outcome="acknowledged"),
+        event.RoomNotificationAttempt(outcome="acknowledged", force=True),
     )
 
     assert result["dispatch"]["status"] == "acknowledged"
