@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
@@ -206,6 +206,10 @@ class RoomChangeCreate(BaseModel):
 class AcknowledgeRequest(BaseModel):
     # Retained for API compatibility; the server never trusts this caller-supplied identity.
     acknowledged_by: str = Field(default="team lead", min_length=1)
+
+
+class RoomNotificationAttempt(BaseModel):
+    outcome: Literal["no_answer", "acknowledged"]
 
 
 def parse_eta_minutes(text: str | None) -> int | None:
@@ -940,6 +944,169 @@ def acknowledge_room_change(
             _write_json(db, "event_room_changes", change_id, change)
 
     return change
+
+
+@router.post("/api/event/room-changes/{change_id}/notify/{dispatch_id}/attempt")
+def attempt_room_notification(
+    change_id: str,
+    dispatch_id: str,
+    data: RoomNotificationAttempt,
+) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        change = _read_json(db, "event_room_changes", change_id)
+        if not change:
+            raise HTTPException(404, "Room change not found")
+        item = next(
+            (entry for entry in change["dispatches"] if entry["id"] == dispatch_id),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "Team notification not found")
+        if item.get("status") in {"acknowledged", "unreachable"}:
+            return {
+                "success": True,
+                "dispatch": item,
+                "change": change,
+                "next_recipient": None,
+                "note": "Notification workflow is already terminal; no additional attempt was recorded.",
+            }
+
+        team = _read_json(db, "event_teams", item["team_id"])
+        if not team:
+            raise HTTPException(404, "Team not found")
+        participants = team.get("participants", [])
+        lead_name = str(team.get("lead_name") or team["name"])
+        other_members = [
+            person for person in participants
+            if str(person.get("name", "")).strip().casefold() != lead_name.strip().casefold()
+        ]
+        attempts = item.setdefault("notification_attempts", [])
+        attempt_number = len(attempts) + 1
+        if attempt_number <= 2:
+            recipient_type = "team_lead"
+            recipient_name = lead_name
+        else:
+            member_index = attempt_number - 3
+            if member_index >= len(other_members):
+                item["status"] = "unreachable"
+                item["unreachable_at"] = now()
+                change.setdefault("timeline", []).append({
+                    "event": "room_notification_exhausted",
+                    "dispatch_id": dispatch_id,
+                    "at": item["unreachable_at"],
+                })
+                _write_json(db, "event_room_changes", change_id, change)
+                return {
+                    "success": True,
+                    "dispatch": item,
+                    "change": change,
+                    "next_recipient": None,
+                    "note": "No response from the team lead or available team members.",
+                }
+            recipient_type = "team_member"
+            recipient_name = other_members[member_index]["name"]
+
+        attempted_at = now()
+        attempt = {
+            "attempt": attempt_number,
+            "recipient_type": recipient_type,
+            "recipient_name": recipient_name,
+            "outcome": data.outcome,
+            "mode": "simulation",
+            "at": attempted_at,
+        }
+        attempts.append(attempt)
+        item["updated_at"] = attempted_at
+        change.setdefault("timeline", []).append({
+            "event": "room_notification_attempt",
+            "dispatch_id": dispatch_id,
+            **attempt,
+        })
+
+        if data.outcome == "acknowledged":
+            if str(team.get("room", "")).casefold() != change["old_room"].casefold():
+                raise HTTPException(409, "Team room changed after this notification was created")
+            if change.get("room_inventory_enabled"):
+                destination_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["new_room"],),
+                ).fetchone()
+                if destination_row is None:
+                    raise HTTPException(409, "Reserved destination room is no longer available")
+                destination = json.loads(destination_row["data"])
+                if (
+                    destination.get("status") != "reserved"
+                    or destination.get("pending_change_id") != change_id
+                    or destination.get("pending_team_id") != team["id"]
+                ):
+                    raise HTTPException(409, "Destination room reservation is no longer valid")
+                old_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["old_room"],),
+                ).fetchone()
+                if old_row is not None:
+                    old_data = json.loads(old_row["data"])
+                    old_data.update({"status": "available", "team_id": None})
+                    old_data.pop("pending_change_id", None)
+                    old_data.pop("pending_team_id", None)
+                    db.execute(
+                        "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                        (json.dumps(old_data), change["old_room"]),
+                    )
+                destination.update({"status": "assigned", "team_id": team["id"]})
+                destination.pop("pending_change_id", None)
+                destination.pop("pending_team_id", None)
+                db.execute(
+                    "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                    (json.dumps(destination), change["new_room"]),
+                )
+            team["room"] = change["new_room"]
+            team["updated_at"] = attempted_at
+            _write_json(db, "event_teams", team["id"], team)
+            item["status"] = "acknowledged"
+            item["acknowledged_by"] = recipient_name
+            item["acknowledged_at"] = attempted_at
+            change["acknowledged"] = sum(
+                entry["status"] == "acknowledged" for entry in change["dispatches"]
+            )
+            change["status"] = (
+                "completed"
+                if change["acknowledged"] == change["total_teams"]
+                else "in_progress"
+            )
+            if change["status"] == "completed":
+                change["completed_at"] = attempted_at
+                change["timeline"].append({
+                    "event": "room_change_completed",
+                    "team_id": team["id"],
+                    "at": attempted_at,
+                })
+            next_recipient = None
+        else:
+            maximum_attempts = 2 + len(other_members)
+            if attempt_number >= maximum_attempts:
+                item["status"] = "unreachable"
+                item["unreachable_at"] = attempted_at
+                next_recipient = None
+            else:
+                item["status"] = "pending"
+                next_recipient = (
+                    {"type": "team_lead", "name": lead_name}
+                    if attempt_number == 1
+                    else {"type": "team_member", "name": other_members[0]["name"]}
+                    if attempt_number == 2 and other_members
+                    else {"type": "team_member", "name": other_members[attempt_number - 2]["name"]}
+                )
+        _write_json(db, "event_room_changes", change_id, change)
+
+    return {
+        "success": True,
+        "dispatch": item,
+        "change": change,
+        "next_recipient": next_recipient,
+        "note": "Simulated notification only. No phone call or SMS was sent.",
+    }
 
 
 @router.get("/api/event/summary")
