@@ -30,7 +30,7 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import MOCK_CALLS, start_outbound_call
-from app import event_intelligence, event_setup
+from app import event_intelligence, event_setup, team_checkin
 
 event_intelligence_router = event_intelligence.router
 
@@ -93,6 +93,8 @@ app = FastAPI(
 
 app.include_router(event_intelligence_router)
 app.include_router(event_setup.router)
+app.include_router(team_checkin.admin_router)
+app.include_router(team_checkin.public_router)
 app.include_router(auth.router)
 
 def configured_cors_origins() -> list[str]:
