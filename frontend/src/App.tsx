@@ -410,7 +410,7 @@ function App() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
+
           },
           body: JSON.stringify(requestBody),
         },
