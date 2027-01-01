@@ -262,18 +262,10 @@ function App() {
     setRoomChangesError('')
 
     try {
-<<<<<<< HEAD
-            const [response, eventResponse] = await Promise.all([
+      const [response, eventResponse] = await Promise.all([
         apiFetch('/api/room-changes'),
         apiFetch('/api/event/room-changes'),
       ])
-      const data = await response.json()
-=======
-      const eventData = eventResponse ? await eventResponse.json() : []
-      ])
-=======
-      const response = await apiFetch('/api/room-changes')
->>>>>>> 2a985ef (Implement password session authentication and event operations updates)
       const data = await response.json()
       const eventData = eventResponse ? await eventResponse.json() : []
 
@@ -359,7 +351,6 @@ function App() {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
-            ...(organizerToken ? { 'X-Organizer-Token': organizerToken } : {}),
           },
           body: JSON.stringify({ status }),
         },
@@ -878,12 +869,8 @@ function App() {
           </div>
         )}
 
-<<<<<<< HEAD
-        {activePage === 'Notifications' && <Notifications organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
-        {activePage === 'Event Intelligence' && <EventOperations organizerToken={organizerToken} setOrganizerToken={setOrganizerToken} />}
-=======
+        {activePage === 'Notifications' && <Notifications csrfToken={csrfToken} />}
         {activePage === 'Event Intelligence' && <EventOperations csrfToken={csrfToken} />}
->>>>>>> 2a985ef (Implement password session authentication and event operations updates)
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
