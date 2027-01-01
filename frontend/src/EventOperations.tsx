@@ -67,6 +67,8 @@ type RoomChange = {
   dispatches: RoomDispatch[]
 }
 
+type Room = { room_number: string; status: string; team_id: string | null }
+
 type Summary = {
   teams: number
   open_incidents: number
@@ -107,6 +109,7 @@ function EventOperations({ csrfToken }: {
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [dispatches, setDispatches] = useState<Dispatch[]>([])
   const [roomChanges, setRoomChanges] = useState<RoomChange[]>([])
+  const [rooms, setRooms] = useState<Room[]>([])
   const [summary, setSummary] = useState<Summary | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -119,10 +122,8 @@ function EventOperations({ csrfToken }: {
   const [priority, setPriority] = useState(1)
   const [responses, setResponses] = useState<Record<string, string>>({})
 
-  const [oldRoom, setOldRoom] = useState('A-204')
-  const [newRoom, setNewRoom] = useState('C-301')
-  const [roomScope, setRoomScope] = useState<'all' | 'selected' | 'none'>('all')
-  const [selectedRoomTeams, setSelectedRoomTeams] = useState<string[]>([])
+  const [roomTeamId, setRoomTeamId] = useState('')
+  const [newRoom, setNewRoom] = useState('')
 
   const eventRequest = useCallback(
     <T,>(path: string, init?: RequestInit) =>
@@ -135,9 +136,14 @@ function EventOperations({ csrfToken }: {
     [teams, teamId],
   )
 
-  const teamsInOldRoom = useMemo(
-    () => teams.filter((team) => team.room.toLowerCase() === oldRoom.trim().toLowerCase()),
-    [teams, oldRoom],
+  const selectedRoomTeam = useMemo(
+    () => teams.find((team) => team.id === roomTeamId),
+    [teams, roomTeamId],
+  )
+
+  const availableRooms = useMemo(
+    () => rooms.filter((room) => room.status === 'available' && room.room_number !== selectedRoomTeam?.room),
+    [rooms, selectedRoomTeam],
   )
 
   const refresh = useCallback(async () => {
@@ -145,19 +151,22 @@ function EventOperations({ csrfToken }: {
     setLoading(true)
     setError('')
     try {
-      const [teamData, incidentData, dispatchData, roomData, summaryData] =
+      const [teamData, incidentData, dispatchData, roomData, summaryData, inventoryData] =
         await Promise.all([
           eventRequest<Team[]>('/api/event/teams'),
           eventRequest<Incident[]>('/api/event/incidents'),
           eventRequest<Dispatch[]>('/api/event/dispatches'),
           eventRequest<RoomChange[]>('/api/event/room-changes'),
           eventRequest<Summary>('/api/event/summary'),
+          eventRequest<Room[]>('/api/event/setup/rooms'),
         ])
       setTeams(teamData)
       setIncidents(incidentData)
       setDispatches(dispatchData)
       setRoomChanges(roomData)
+      setRooms(inventoryData)
       setSummary(summaryData)
+      if (!teamData.some((team) => team.id === roomTeamId)) setRoomTeamId('')
       if (!teamData.some((team) => team.id === teamId)) {
         setTeamId(teamData[0]?.id || '')
         setParticipantId('')
@@ -167,7 +176,7 @@ function EventOperations({ csrfToken }: {
     } finally {
       setLoading(false)
     }
-  }, [teamId, eventRequest, csrfToken])
+  }, [teamId, roomTeamId, eventRequest, csrfToken])
 
   useEffect(() => {
     if (!csrfToken) return
@@ -283,17 +292,15 @@ function EventOperations({ csrfToken }: {
       await eventRequest('/api/event/room-changes', {
         method: 'POST',
         body: JSON.stringify({
-          old_room: oldRoom.trim(),
-          new_room: newRoom.trim(),
+          old_room: selectedRoomTeam?.room,
+          new_room: newRoom,
+          affected_team_ids: [roomTeamId],
           reason: 'Organizer room update',
-          ...(roomScope === 'all' ? {} : {
-            affected_team_ids: roomScope === 'none' ? [] : selectedRoomTeams.filter(id => teamsInOldRoom.some(team => team.id === id)),
-          }),
         }),
       })
       await refresh()
-      setSelectedRoomTeams([])
-      setNotice('Room change saved. Pending notifications require acknowledgement.')
+      setNewRoom('')
+      setNotice('Room change saved. Destination room is reserved until the team notification is acknowledged.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create room change')
     } finally {
@@ -492,42 +499,30 @@ function EventOperations({ csrfToken }: {
         <div className="mb-4">
           <h3 className="text-lg font-semibold">Room changes</h3>
           <p className="mt-1 text-sm text-slate-400">
-            Choose which teams in the old room are affected. Notifications are queued for acknowledgement; no calls or SMS are sent.
+            Move one team at a time. Only an available room can be selected, and the destination is reserved while acknowledgement is pending. No calls or SMS are sent.
           </p>
         </div>
         <form onSubmit={createRoomChange} className="grid gap-3 md:grid-cols-2">
           <label className="text-sm text-slate-300">
-            Current room
-            <input className={fieldClass} value={oldRoom} onChange={(event) => { setOldRoom(event.target.value); setSelectedRoomTeams([]) }} required />
-          </label>
-          <label className="text-sm text-slate-300">
-            New room
-            <input className={fieldClass} value={newRoom} onChange={(event) => setNewRoom(event.target.value)} required />
-          </label>
-          <label className="text-sm text-slate-300">
-            Affected teams
-            <select className={fieldClass} value={roomScope} onChange={(event) => setRoomScope(event.target.value as 'all' | 'selected' | 'none')}>
-              <option value="all">All teams in current room</option>
-              <option value="selected">Choose teams</option>
-              <option value="none">No teams</option>
+            Team
+            <select className={fieldClass} value={roomTeamId} onChange={(event) => { setRoomTeamId(event.target.value); setNewRoom('') }} required>
+              <option value="">Select a team</option>
+              {teams.map(team => <option key={team.id} value={team.id}>{team.name} · {team.room}</option>)}
             </select>
           </label>
-          {roomScope === 'selected' && (
-            <fieldset className="space-y-2 text-sm text-slate-300">
-              <legend>Select teams to notify</legend>
-              {teamsInOldRoom.length === 0 && <p>No teams in this room.</p>}
-              {teamsInOldRoom.map(team => (
-                <label key={team.id} className="flex items-center gap-2">
-                  <input type="checkbox" checked={selectedRoomTeams.includes(team.id)}
-                    onChange={event => setSelectedRoomTeams(previous => event.target.checked
-                      ? [...previous, team.id] : previous.filter(id => id !== team.id))} />
-                  {team.name}
-                </label>
-              ))}
-            </fieldset>
-          )}
+          <label className="text-sm text-slate-300">
+            Current room
+            <input className={fieldClass} value={selectedRoomTeam?.room || ''} readOnly placeholder="Select a team first" />
+          </label>
+          <label className="text-sm text-slate-300">
+            Available destination room
+            <select className={fieldClass} value={newRoom} onChange={(event) => setNewRoom(event.target.value)} required disabled={!roomTeamId}>
+              <option value="">Select an available room</option>
+              {availableRooms.map(room => <option key={room.room_number} value={room.room_number}>{room.room_number}</option>)}
+            </select>
+          </label>
           <div className="md:col-span-2">
-            <button type="submit" className={buttonClass} disabled={saving || !oldRoom.trim() || !newRoom.trim() || (roomScope === 'selected' && !selectedRoomTeams.some(id => teamsInOldRoom.some(team => team.id === id)))}>
+            <button type="submit" className={buttonClass} disabled={saving || !roomTeamId || !selectedRoomTeam?.room || !newRoom}>
               Create room change
             </button>
           </div>
