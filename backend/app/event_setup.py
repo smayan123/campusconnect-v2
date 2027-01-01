@@ -344,32 +344,32 @@ def seed_foundation() -> dict[str, int | str]:
         "Faisal Gupta"
     ]
     for index in range(1, 51):
-            team_id = f"TEAM-{index:02d}"
-            room = f"{101 + index - 1}" if index <= 35 else f"{201 + index - 36}"
-            participants = [
-                {
-                    "id": f"T{index:02d}-P{person:02d}",
-                    "name": participant_names[(index - 1) * 4 + person - 1],
-                    "phone": None,
-                    "status": "unchecked",
-                    "checked_in_at": None,
-                }
-                for person in range(1, 5)
-            ]
-            team = {
-                "id": team_id,
-                "name": team_names[index - 1],
-                "lead_name": participants[0]["name"],
-                "lead_phone": None,
-                "room": room,
-                "presentation_at": None,
-                "participants": participants,
-                "attendance_status": "unchecked",
-                "source": "synthetic_seed",
+        team_id = f"TEAM-{index:02d}"
+        room = f"{101 + index - 1}" if index <= 35 else f"{201 + index - 36}"
+        participants = [
+            {
+                "id": f"T{index:02d}-P{person:02d}",
+                "name": participant_names[(index - 1) * 4 + person - 1],
+                "phone": None,
+                "status": "unchecked",
+                "checked_in_at": None,
             }
-            _save(db, "event_teams", "id", team_id, team)
-            teams_seeded += 1
-            participants_seeded += len(participants)
+            for person in range(1, 5)
+        ]
+        team = {
+            "id": team_id,
+            "name": team_names[index - 1],
+            "lead_name": participants[0]["name"],
+            "lead_phone": None,
+            "room": room,
+            "presentation_at": None,
+            "participants": participants,
+            "attendance_status": "unchecked",
+            "source": "synthetic_seed",
+        }
+        _save(db, "event_teams", "id", team_id, team)
+        teams_seeded += 1
+        participants_seeded += len(participants)
 
         for floor in (1, 2):
             for room_number in range(floor * 100 + 1, floor * 100 + 36):
