@@ -22,10 +22,17 @@ def test_watcher_creates_deduplicated_attendance_and_judge_alerts(tmp_path, monk
     event_watcher.scan_once(scan_time)
     event_watcher.scan_once(scan_time)
 
-    notifications = event_setup.list_event_notifications(limit=200, offset=0)
-    assert len(notifications) == 200
-    assert sum(item["kind"] == "attendance_unverified" for item in notifications) == 200
-    assert all(item["status"] == "open" for item in notifications)
+    with event_setup.connect() as db:
+        count = db.execute("SELECT COUNT(*) AS total FROM event_notifications").fetchone()["total"]
+        attendance_count = db.execute(
+            "SELECT COUNT(*) AS total FROM event_notifications WHERE dedupe_key LIKE 'attendance-unverified:%'"
+        ).fetchone()["total"]
+        judge_count = db.execute(
+            "SELECT COUNT(*) AS total FROM event_notifications WHERE dedupe_key LIKE 'judge-checkin-overdue:%'"
+        ).fetchone()["total"]
+    assert count == 210
+    assert attendance_count == 200
+    assert judge_count == 10
 
     # A volunteer verification resolves the existing alert; it does not create a second one.
     with event_setup.connect() as db:
@@ -46,15 +53,15 @@ def test_watcher_creates_deduplicated_attendance_and_judge_alerts(tmp_path, monk
         event_setup._save(db, "event_setup_judges", "judge_id", "JUDGE-01", judge)
 
     event_watcher.scan_once(scan_time + timedelta(minutes=1))
-    notifications = event_setup.list_event_notifications(limit=200, offset=0)
-    participant_alert = next(
-        item for item in notifications
-        if item["dedupe_key"] == "attendance-unverified:checkin-closes:TEAM-01:T01-P01"
-    )
-    judge_alert = next(
-        item for item in notifications
-        if item["dedupe_key"] == "judge-checkin-overdue:judging-starts:JUDGE-01"
-    )
+    with event_setup.connect() as db:
+        participant_alert = json.loads(db.execute(
+            "SELECT data FROM event_notifications WHERE dedupe_key=?",
+            ("attendance-unverified:checkin-closes:TEAM-01:T01-P01",),
+        ).fetchone()["data"])
+        judge_alert = json.loads(db.execute(
+            "SELECT data FROM event_notifications WHERE dedupe_key=?",
+            ("judge-checkin-overdue:judging-starts:JUDGE-01",),
+        ).fetchone()["data"])
     assert participant_alert["status"] == "resolved"
     assert judge_alert["status"] == "resolved"
 
