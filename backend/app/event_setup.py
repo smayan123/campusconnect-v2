@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from app import event_intelligence
 from pydantic import BaseModel, Field
 
 from app.auth import require_authenticated_session
