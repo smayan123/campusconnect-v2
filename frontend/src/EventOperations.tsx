@@ -325,7 +325,7 @@ function EventOperations({ csrfToken }: {
         `/api/event/room-changes/${encodeURIComponent(change.id)}/notify/${encodeURIComponent(dispatch.id)}/attempt`,
         {
           method: 'POST',
-          body: JSON.stringify({ outcome }),
+          body: JSON.stringify({ outcome, force: true }),
         },
       )
       await refresh()
