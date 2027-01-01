@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import EventOperations from './EventOperations'
+import EventFoundation from './EventFoundation'
 import Notifications from './Notifications'
 import {
   apiFetch,
@@ -870,7 +871,7 @@ function App() {
         )}
 
         {activePage === 'Notifications' && <Notifications csrfToken={csrfToken} />}
-        {activePage === 'Event Intelligence' && <EventOperations csrfToken={csrfToken} />}
+        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
