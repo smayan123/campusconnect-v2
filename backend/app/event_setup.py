@@ -371,56 +371,56 @@ def seed_foundation() -> dict[str, int | str]:
         teams_seeded += 1
         participants_seeded += len(participants)
 
-        for floor in (1, 2):
-            for room_number in range(floor * 100 + 1, floor * 100 + 36):
-                number = str(room_number)
-                team_index = room_number - 100 if floor == 1 else 35 + room_number - 200
-                team_id = f"TEAM-{team_index:02d}" if team_index <= 50 else None
-                room_data = {
-                    "room_number": number,
-                    "floor": floor,
-                    "status": "assigned" if team_id else "available",
-                    "team_id": team_id,
-                }
-                _save(db, "event_setup_rooms", "room_number", number, room_data)
-                rooms_seeded += 1
-
-        for index in range(1, 11):
-            judge_id = f"JUDGE-{index:02d}"
-            judge = {
-                "id": judge_id,
-                "name": f"Judge {index:02d}",
-                "email": None,
-                "phone": None,
-                "assigned_room": None,
-                "check_in_status": "unchecked",
-                "checked_in_at": None,
+    for floor in (1, 2):
+        for room_number in range(floor * 100 + 1, floor * 100 + 36):
+            number = str(room_number)
+            team_index = room_number - 100 if floor == 1 else 35 + room_number - 200
+            team_id = f"TEAM-{team_index:02d}" if team_index <= 50 else None
+            room_data = {
+                "room_number": number,
+                "floor": floor,
+                "status": "assigned" if team_id else "available",
+                "team_id": team_id,
             }
-            _save(db, "event_setup_judges", "judge_id", judge_id, judge)
-            judges_seeded += 1
+            _save(db, "event_setup_rooms", "room_number", number, room_data)
+            rooms_seeded += 1
 
-        for index in range(1, 11):
-            contact_id = f"ORGANIZER-{index:02d}"
-            contact = {
-                "id": contact_id,
-                "name": f"Organizer {index:02d}",
-                "role": "To be assigned",
-                "phone": None,
-                "email": None,
-            }
-            _save(db, "event_setup_contacts", "contact_id", contact_id, contact)
-            contacts_seeded += 1
-
-        config = {
-            "timezone": "Asia/Kolkata",
-            "event_start_date": None,
-            "milestones": DEFAULT_MILESTONES,
+    for index in range(1, 11):
+        judge_id = f"JUDGE-{index:02d}"
+        judge = {
+            "id": judge_id,
+            "name": f"Judge {index:02d}",
+            "email": None,
+            "phone": None,
+            "assigned_room": None,
+            "check_in_status": "unchecked",
+            "checked_in_at": None,
         }
-        db.execute(
-            "INSERT INTO event_setup_config(config_id, data) VALUES('default', ?) "
-            "ON CONFLICT(config_id) DO NOTHING",
-            (json.dumps(config),),
-        )
+        _save(db, "event_setup_judges", "judge_id", judge_id, judge)
+        judges_seeded += 1
+
+    for index in range(1, 11):
+        contact_id = f"ORGANIZER-{index:02d}"
+        contact = {
+            "id": contact_id,
+            "name": f"Organizer {index:02d}",
+            "role": "To be assigned",
+            "phone": None,
+            "email": None,
+        }
+        _save(db, "event_setup_contacts", "contact_id", contact_id, contact)
+        contacts_seeded += 1
+
+    config = {
+        "timezone": "Asia/Kolkata",
+        "event_start_date": None,
+        "milestones": DEFAULT_MILESTONES,
+    }
+    db.execute(
+        "INSERT INTO event_setup_config(config_id, data) VALUES('default', ?) "
+        "ON CONFLICT(config_id) DO NOTHING",
+        (json.dumps(config),),
+    )
     return {
         "success": True,
         "teams": teams_seeded,
