@@ -401,15 +401,20 @@ def create_incident(data: IncidentCreate) -> dict[str, Any]:
     team = get_row("event_teams", data.team_id)
     if not team:
         raise HTTPException(404, "Team not found")
-    if data.participant_id and not any(
-        p.get("id") == data.participant_id for p in team.get("participants", [])
-    ):
+    participant = next(
+        (p for p in team.get("participants", []) if p.get("id") == data.participant_id),
+        None,
+    )
+    if data.participant_id and participant is None:
         raise HTTPException(404, "Participant not found in selected team")
+    if data.kind == "missing_participant" and participant is None:
+        raise HTTPException(422, "Select the specific participant before creating a missing-participant incident")
     created = now()
     incident = {
         "id": "INC-" + uuid.uuid4().hex[:10].upper(),
         **data.model_dump(),
         "team_name": team["name"],
+        "participant_name": participant["name"] if participant else None,
         "status": "open",
         "created_at": created,
         "updated_at": created,
