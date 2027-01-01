@@ -69,7 +69,9 @@ export default function TeamCheckIn({ csrfToken }: { csrfToken: string }) {
       }, csrfToken)
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Could not verify attendance')
-      setNotice(`${participantId} marked ${status} by ${verifier}.`)
+      setNotice(data.incident
+        ? `${participantId} marked absent. Incident ${data.incident.id} created and added to the Incident Queue; outreach still requires organizer approval.`
+        : `${participantId} marked ${status} by ${verifier}.`)
       await refresh()
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not verify attendance') }
     finally { setBusy('') }
