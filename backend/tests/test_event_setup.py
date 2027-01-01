@@ -18,10 +18,13 @@ def test_foundation_seed_creates_expected_synthetic_dataset(tmp_path, monkeypatc
     assert all(len(team["participants"]) == 4 for team in teams)
     assert all(p["status"] == "unchecked" for team in teams for p in team["participants"])
     assert len({team["room"] for team in teams}) == 50
-    assert teams[0]["room"] == "101"
-    assert teams[34]["room"] == "135"
-    assert teams[35]["room"] == "201"
-    assert teams[49]["room"] == "215"
+    # event_intelligence.all_rows intentionally returns newest rows first.
+    # Assert room allocation by stable team ID, not incidental row order.
+    teams_by_id = {team["id"]: team for team in teams}
+    assert teams_by_id["TEAM-01"]["room"] == "101"
+    assert teams_by_id["TEAM-35"]["room"] == "135"
+    assert teams_by_id["TEAM-36"]["room"] == "201"
+    assert teams_by_id["TEAM-50"]["room"] == "215"
 
 
 def test_foundation_seed_is_idempotent(tmp_path, monkeypatch):
