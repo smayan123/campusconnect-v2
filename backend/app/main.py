@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager, contextmanager
 from collections import deque
 from contextvars import ContextVar
 import anyio
+import asyncio
 import hashlib
 import json
 import logging
@@ -30,7 +31,7 @@ from app.ai.voice_handler import (
     process_eta_response,
 )
 from app.twilio_service import MOCK_CALLS, start_outbound_call
-from app import event_intelligence, event_setup, team_checkin
+from app import event_intelligence, event_setup, team_checkin, event_watcher
 
 event_intelligence_router = event_intelligence.router
 
@@ -81,7 +82,15 @@ async def lifespan(_: FastAPI):
     auth.init_db()
     event_intelligence.init_db()
     event_setup.init_db()
-    yield
+    watcher_task = asyncio.create_task(event_watcher.run())
+    try:
+        yield
+    finally:
+        watcher_task.cancel()
+        try:
+            await watcher_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
