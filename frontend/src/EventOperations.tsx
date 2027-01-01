@@ -51,9 +51,10 @@ type RoomDispatch = {
   team_name: string
   presentation_at?: string
   message: string
-  status: 'pending' | 'acknowledged'
+  status: 'pending' | 'acknowledged' | 'unreachable'
   acknowledged_by?: string
   acknowledged_at?: string
+  notification_attempts?: Array<{ attempt: number; recipient_type: string; recipient_name: string; outcome: string; at: string }>
 }
 
 type RoomChange = {
@@ -308,22 +309,36 @@ function EventOperations({ csrfToken }: {
     }
   }
 
-  async function acknowledge(change: RoomChange, dispatch: RoomDispatch) {
+  async function attemptRoomNotification(
+    change: RoomChange,
+    dispatch: RoomDispatch,
+    outcome: 'no_answer' | 'acknowledged',
+  ) {
     setSaving(true)
     setError('')
     setNotice('')
     try {
-      await eventRequest(
-        `/api/event/room-changes/${encodeURIComponent(change.id)}/ack/${encodeURIComponent(dispatch.id)}`,
+      const result = await eventRequest<{
+        dispatch: RoomDispatch
+        next_recipient: { type: string; name: string } | null
+      }>(
+        `/api/event/room-changes/${encodeURIComponent(change.id)}/notify/${encodeURIComponent(dispatch.id)}/attempt`,
         {
           method: 'POST',
-          body: JSON.stringify({ acknowledged_by: 'Organizer demo acknowledgement' }),
+          body: JSON.stringify({ outcome }),
         },
       )
       await refresh()
-      setNotice(`${dispatch.team_name} acknowledged the room update.`)
+      if (result.dispatch.status === 'acknowledged') {
+        setNotice(`${dispatch.team_name} acknowledged the room update through the simulated ${result.dispatch.acknowledged_by} contact. No call or SMS was sent.`)
+      } else if (result.dispatch.status === 'unreachable') {
+        setNotice(`No response from ${dispatch.team_name} after the team-lead retry and member attempts. Room move remains pending.`)
+      } else {
+        const latest = result.dispatch.notification_attempts?.slice(-1)[0]
+        setNotice(`Simulated attempt ${latest?.attempt ?? '—'}: no answer from ${latest?.recipient_name ?? 'recipient'}. Next: ${result.next_recipient?.name ?? '—'}.`)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record acknowledgement')
+      setError(err instanceof Error ? err.message : 'Could not record room notification attempt')
     } finally {
       setSaving(false)
     }
@@ -555,13 +570,25 @@ function EventOperations({ csrfToken }: {
                         <p className="mt-1 text-xs text-slate-500">{dispatch.message}</p>
                         <p className="mt-1 text-xs text-slate-500">Presentation: {dispatch.presentation_at || 'not set'}</p>
                       </div>
-                      {dispatch.status === 'acknowledged' ? (
-                        <span className="text-xs text-emerald-300">Acknowledged by {dispatch.acknowledged_by || 'team'}</span>
-                      ) : (
-                        <button type="button" className={buttonClass} onClick={() => void acknowledge(change, dispatch)} disabled={saving}>
-                          Record acknowledgement
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {dispatch.notification_attempts?.length ? (
+                          <span className="text-xs text-slate-400">{dispatch.notification_attempts.length} simulated attempt(s)</span>
+                        ) : null}
+                        {dispatch.status === 'acknowledged' ? (
+                          <span className="text-xs text-emerald-300">Acknowledged by {dispatch.acknowledged_by || 'team'}</span>
+                        ) : dispatch.status === 'unreachable' ? (
+                          <span className="text-xs text-amber-300">No response · follow-up needed</span>
+                        ) : (
+                          <>
+                            <button type="button" className={buttonClass} onClick={() => void attemptRoomNotification(change, dispatch, 'no_answer')} disabled={saving}>
+                              Simulate no answer
+                            </button>
+                            <button type="button" className={buttonClass} onClick={() => void attemptRoomNotification(change, dispatch, 'acknowledged')} disabled={saving}>
+                              Simulate answered
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
