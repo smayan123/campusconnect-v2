@@ -3,7 +3,7 @@ import secrets
 
 from fastapi.testclient import TestClient
 
-from app import auth, event_intelligence, main
+from app import auth, event_intelligence, event_setup, main
 
 TEST_ORIGIN = "http://testserver"
 
@@ -18,6 +18,7 @@ def configure_test_auth(monkeypatch, database_path):
     monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", test_password)
     monkeypatch.setattr(auth, "DATABASE_PATH", database_path)
     monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
+    monkeypatch.setattr(event_setup, "DB_PATH", database_path)
     monkeypatch.setattr(main, "DATABASE_PATH", database_path)
     return test_password
 
