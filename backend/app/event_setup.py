@@ -548,11 +548,13 @@ def update_judge(judge_id: str, data: JudgeUpdate) -> dict[str, Any]:
                 raise HTTPException(422, "Assigned room does not exist in the room inventory")
         judge.update({
             "name": data.name.strip(),
-            "email": data.email.strip() if data.email else None,
-            "phone": data.phone.strip() if data.phone else None,
             "assigned_room": room,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         })
+        if data.email is not None:
+            judge["email"] = data.email.strip() or None
+        if data.phone is not None:
+            judge["phone"] = data.phone.strip() or None
         _save(db, "event_setup_judges", "judge_id", judge_id, judge)
     return judge
 
