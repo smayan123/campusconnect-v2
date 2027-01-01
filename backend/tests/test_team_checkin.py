@@ -66,6 +66,45 @@ def test_volunteer_verification_updates_one_participant_and_audit_history(tmp_pa
         assert team["attendance_status"] == "partial"
 
 
+def test_verified_absence_creates_one_linked_missing_participant_incident(tmp_path, monkeypatch):
+    database_path = tmp_path / "checkin-absence.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        payload = {
+            "participant_id": "T01-P03",
+            "status": "absent",
+            "verifier": "Volunteer 2",
+        }
+        first = client.post("/api/event/check-in/TEAM-01/verify", json=payload)
+        assert first.status_code == 200
+        incident = first.json()["incident"]
+        assert incident["kind"] == "missing_participant"
+        assert incident["team_id"] == "TEAM-01"
+        assert incident["participant_id"] == "T01-P03"
+        assert incident["participant_name"] == "Aditya Pillai"
+        assert incident["status"] == "open"
+
+        second = client.post("/api/event/check-in/TEAM-01/verify", json=payload)
+        assert second.status_code == 200
+        assert second.json()["incident"]["id"] == incident["id"]
+
+        incidents = client.get("/api/event/incidents").json()
+        linked = [
+            item for item in incidents
+            if item.get("team_id") == "TEAM-01"
+            and item.get("participant_id") == "T01-P03"
+        ]
+        assert len(linked) == 1
+        teams = client.get("/api/event/check-in/teams").json()
+        team = next(item for item in teams if item["id"] == "TEAM-01")
+        participant = next(p for p in team["participants"] if p["id"] == "T01-P03")
+        assert participant["missing_incident_id"] == incident["id"]
+
+
 def test_leader_checkin_link_is_invalidated_when_reissued(tmp_path, monkeypatch):
     database_path = tmp_path / "checkin-reissue.db"
     password = configure_test_auth(monkeypatch, database_path)
