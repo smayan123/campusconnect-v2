@@ -4,6 +4,7 @@ import './App.css'
 import EventOperations from './EventOperations'
 import EventFoundation from './EventFoundation'
 import TeamCheckIn from './TeamCheckIn'
+import Hospitality from './Hospitality'
 import Notifications from './Notifications'
 import {
   apiFetch,
@@ -876,7 +877,7 @@ function App() {
         )}
 
         {activePage === 'Notifications' && <Notifications csrfToken={csrfToken} />}
-        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><TeamCheckIn csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
+        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><TeamCheckIn csrfToken={csrfToken} /><Hospitality csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
