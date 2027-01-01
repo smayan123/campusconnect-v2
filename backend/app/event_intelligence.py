@@ -860,32 +860,80 @@ def acknowledge_room_change(
         if not item:
             raise HTTPException(404, "Team notification not found")
 
-        was_completed = change.get("status") == "completed"
         if item["status"] != "acknowledged":
+            # Acknowledge and apply the room move in the same transaction.
+            # The old-room and reservation checks prevent stale acknowledgements
+            # from duplicating or overwriting a later assignment.
+            team = _read_json(db, "event_teams", item["team_id"])
+            if not team or str(team.get("room", "")).casefold() != change["old_room"].casefold():
+                raise HTTPException(409, "Team room changed after this notification was created")
+
+            if change.get("room_inventory_enabled"):
+                destination_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["new_room"],),
+                ).fetchone()
+                if destination_row is None:
+                    raise HTTPException(409, "Reserved destination room is no longer available")
+                destination = json.loads(destination_row["data"])
+                if (
+                    destination.get("status") != "reserved"
+                    or destination.get("pending_change_id") != change_id
+                    or destination.get("pending_team_id") != team["id"]
+                ):
+                    raise HTTPException(409, "Destination room reservation is no longer valid")
+
+                old_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["old_room"],),
+                ).fetchone()
+                if old_row is not None:
+                    old_data = json.loads(old_row["data"])
+                    old_data.update({"status": "available", "team_id": None})
+                    old_data.pop("pending_change_id", None)
+                    old_data.pop("pending_team_id", None)
+                    db.execute(
+                        "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                        (json.dumps(old_data), change["old_room"]),
+                    )
+
+                destination.update({"status": "assigned", "team_id": team["id"]})
+                destination.pop("pending_change_id", None)
+                destination.pop("pending_team_id", None)
+                db.execute(
+                    "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                    (json.dumps(destination), change["new_room"]),
+                )
+
+            team["room"] = change["new_room"]
+            team["updated_at"] = now()
+            _write_json(db, "event_teams", team["id"], team)
+
             item["status"] = "acknowledged"
-            # Record the authenticated role, never an identity from the request body.
             item["acknowledged_by"] = actor
             item["acknowledged_at"] = now()
             change["acknowledged"] = sum(
                 entry["status"] == "acknowledged" for entry in change["dispatches"]
             )
-        change["status"] = (
-            "completed"
-            if change["acknowledged"] == change["total_teams"]
-            else "in_progress"
-        )
-        became_completed = not was_completed and change["status"] == "completed"
-        _write_json(db, "event_room_changes", change_id, change)
-
-        # Apply the room move only on the transition to completed. This old-room
-        # check prevents a delayed acknowledgement from overwriting a newer move.
-        if became_completed:
-            for entry in change["dispatches"]:
-                team = _read_json(db, "event_teams", entry["team_id"])
-                if team and team.get("room", "").casefold() == change["old_room"].casefold():
-                    team["room"] = change["new_room"]
-                    team["updated_at"] = now()
-                    _write_json(db, "event_teams", team["id"], team)
+            change["status"] = (
+                "completed"
+                if change["acknowledged"] == change["total_teams"]
+                else "in_progress"
+            )
+            change.setdefault("timeline", []).append({
+                "event": "room_change_acknowledged",
+                "dispatch_id": dispatch_id,
+                "team_id": team["id"],
+                "at": item["acknowledged_at"],
+            })
+            if change["status"] == "completed":
+                change["completed_at"] = item["acknowledged_at"]
+                change["timeline"].append({
+                    "event": "room_change_completed",
+                    "team_id": team["id"],
+                    "at": item["acknowledged_at"],
+                })
+            _write_json(db, "event_room_changes", change_id, change)
 
     return change
 
