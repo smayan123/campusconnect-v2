@@ -76,6 +76,10 @@ def init_db() -> None:
             contact_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS event_hospitality_requests (
+            request_id TEXT PRIMARY KEY,
+            data TEXT NOT NULL
+        );
         """)
 
 
@@ -621,3 +625,149 @@ def verify_judge_check_in(judge_id: str, data: JudgeCheckIn) -> dict[str, Any]:
 @router.get("/contacts")
 def list_contacts() -> list[dict[str, Any]]:
     return _read_all("event_setup_contacts", "contact_id")
+
+
+
+class HospitalityRequestCreate(BaseModel):
+    requester_type: Literal["judge", "participant"]
+    requester_id: str = Field(min_length=1, max_length=80)
+    team_id: str | None = None
+    category: Literal["water", "juice", "food", "lunch", "snack", "other"]
+    item: str = Field(min_length=1, max_length=120)
+    quantity: int = Field(default=1, ge=1, le=100)
+    note: str = Field(default="", max_length=500)
+
+
+class HospitalityDecision(BaseModel):
+    status: Literal["approved", "rejected"]
+    organizer: str = Field(min_length=1, max_length=120)
+    note: str = Field(default="", max_length=500)
+
+
+class HospitalityFulfillment(BaseModel):
+    fulfilled_by: str = Field(min_length=1, max_length=120)
+    note: str = Field(default="", max_length=500)
+
+
+@router.get("/hospitality/requests")
+def list_hospitality_requests() -> list[dict[str, Any]]:
+    with connect() as db:
+        rows = db.execute(
+            "SELECT data FROM event_hospitality_requests ORDER BY rowid DESC"
+        ).fetchall()
+    return [json.loads(row["data"]) for row in rows]
+
+
+@router.post("/hospitality/requests")
+def create_hospitality_request(data: HospitalityRequestCreate) -> dict[str, Any]:
+    requester_name = ""
+    team_name = None
+    if data.requester_type == "judge":
+        with connect() as db:
+            row = db.execute(
+                "SELECT data FROM event_setup_judges WHERE judge_id=?",
+                (data.requester_id,),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Judge not found")
+        requester_name = json.loads(row["data"])["name"]
+        if data.team_id:
+            raise HTTPException(422, "Judge requests must not include a team_id")
+    else:
+        if not data.team_id:
+            raise HTTPException(422, "Participant requests require a team_id")
+        with connect() as db:
+            row = db.execute(
+                "SELECT data FROM event_teams WHERE id=?", (data.team_id,)
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Team not found")
+        team = json.loads(row["data"])
+        participant = next(
+            (person for person in team.get("participants", []) if person.get("id") == data.requester_id),
+            None,
+        )
+        if participant is None:
+            raise HTTPException(404, "Participant not found in selected team")
+        requester_name = participant["name"]
+        team_name = team["name"]
+
+    created = datetime.now(timezone.utc).isoformat()
+    request = {
+        "id": "HOSP-" + uuid.uuid4().hex[:10].upper(),
+        **data.model_dump(),
+        "requester_name": requester_name,
+        "team_name": team_name,
+        "status": "pending",
+        "created_at": created,
+        "updated_at": created,
+        "timeline": [{"event": "request_created", "at": created}],
+    }
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _save(db, "event_hospitality_requests", "request_id", request["id"], request)
+    return request
+
+
+@router.post("/hospitality/requests/{request_id}/decision")
+def decide_hospitality_request(
+    request_id: str,
+    data: HospitalityDecision,
+) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT data FROM event_hospitality_requests WHERE request_id=?",
+            (request_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Hospitality request not found")
+        request = json.loads(row["data"])
+        if request["status"] != "pending":
+            raise HTTPException(409, "Only pending requests can be approved or rejected")
+        decided_at = datetime.now(timezone.utc).isoformat()
+        request["status"] = data.status
+        request["decided_by"] = data.organizer.strip()
+        request["decision_note"] = data.note.strip()
+        request["decided_at"] = decided_at
+        request["updated_at"] = decided_at
+        request.setdefault("timeline", []).append({
+            "event": f"request_{data.status}",
+            "by": data.organizer.strip(),
+            "note": data.note.strip(),
+            "at": decided_at,
+        })
+        _save(db, "event_hospitality_requests", "request_id", request_id, request)
+    return request
+
+
+@router.post("/hospitality/requests/{request_id}/fulfill")
+def fulfill_hospitality_request(
+    request_id: str,
+    data: HospitalityFulfillment,
+) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT data FROM event_hospitality_requests WHERE request_id=?",
+            (request_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Hospitality request not found")
+        request = json.loads(row["data"])
+        if request["status"] != "approved":
+            raise HTTPException(409, "Only approved requests can be marked fulfilled")
+        fulfilled_at = datetime.now(timezone.utc).isoformat()
+        request["status"] = "fulfilled"
+        request["fulfilled_by"] = data.fulfilled_by.strip()
+        request["fulfillment_note"] = data.note.strip()
+        request["fulfilled_at"] = fulfilled_at
+        request["updated_at"] = fulfilled_at
+        request.setdefault("timeline", []).append({
+            "event": "request_fulfilled",
+            "by": data.fulfilled_by.strip(),
+            "note": data.note.strip(),
+            "at": fulfilled_at,
+        })
+        _save(db, "event_hospitality_requests", "request_id", request_id, request)
+    return request
