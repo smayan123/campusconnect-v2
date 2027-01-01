@@ -375,7 +375,8 @@ def seed_foundation() -> dict[str, int | str]:
             "attendance_status": "unchecked",
             "source": "synthetic_seed",
         }
-        _save(db, "event_teams", "id", team_id, team)
+        if db.execute("SELECT 1 FROM event_teams WHERE id=?", (team_id,)).fetchone() is None:
+            _save(db, "event_teams", "id", team_id, team)
         teams_seeded += 1
         participants_seeded += len(participants)
 
@@ -390,7 +391,8 @@ def seed_foundation() -> dict[str, int | str]:
                 "status": "assigned" if team_id else "available",
                 "team_id": team_id,
             }
-            _save(db, "event_setup_rooms", "room_number", number, room_data)
+            if db.execute("SELECT 1 FROM event_setup_rooms WHERE room_number=?", (number,)).fetchone() is None:
+                _save(db, "event_setup_rooms", "room_number", number, room_data)
             rooms_seeded += 1
 
     for index in range(1, 11):
@@ -404,7 +406,8 @@ def seed_foundation() -> dict[str, int | str]:
             "check_in_status": "unchecked",
             "checked_in_at": None,
         }
-        _save(db, "event_setup_judges", "judge_id", judge_id, judge)
+        if db.execute("SELECT 1 FROM event_setup_judges WHERE judge_id=?", (judge_id,)).fetchone() is None:
+            _save(db, "event_setup_judges", "judge_id", judge_id, judge)
         judges_seeded += 1
 
     for index in range(1, 11):
@@ -416,7 +419,8 @@ def seed_foundation() -> dict[str, int | str]:
             "phone": None,
             "email": None,
         }
-        _save(db, "event_setup_contacts", "contact_id", contact_id, contact)
+        if db.execute("SELECT 1 FROM event_setup_contacts WHERE contact_id=?", (contact_id,)).fetchone() is None:
+            _save(db, "event_setup_contacts", "contact_id", contact_id, contact)
         contacts_seeded += 1
 
     config = {
