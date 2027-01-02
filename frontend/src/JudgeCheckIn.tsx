@@ -18,13 +18,21 @@ export default function JudgeCheckIn() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [submissionUncertain, setSubmissionUncertain] = useState(false)
 
   useEffect(() => {
     let active = true
     fetch(`${API_BASE_URL}/api/public/judge-check-in/${encodeURIComponent(token)}`)
       .then(async response => {
+        if (!response.ok) {
+          let detail = 'This check-in link is unavailable.'
+          try {
+            const data = await response.json()
+            if (typeof data.detail === 'string') detail = data.detail
+          } catch { /* Gateways may return non-JSON error pages. */ }
+          throw new Error(detail)
+        }
         const data = await response.json()
-        if (!response.ok) throw new Error(data.detail || 'Invalid judge check-in link')
         if (active) setJudge(data)
       })
       .catch(err => { if (active) setError(err instanceof Error ? err.message : 'Could not load check-in') })
@@ -43,8 +51,18 @@ export default function JudgeCheckIn() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ note }),
       })
+      if (!response.ok) {
+        let detail = 'Could not submit arrival.'
+        try {
+          const data = await response.json()
+          if (typeof data.detail === 'string') detail = data.detail
+        } catch {
+          setSubmissionUncertain(true)
+          throw new Error('Could not confirm whether your arrival was recorded. Refresh this page before trying again.')
+        }
+        throw new Error(detail)
+      }
       const data = await response.json()
-      if (!response.ok) throw new Error(data.detail || 'Could not submit arrival')
       setMessage(data.message)
       setJudge(previous => previous ? { ...previous, submitted: true, submitted_at: data.submitted_at } : previous)
     } catch (err) {
@@ -70,7 +88,7 @@ export default function JudgeCheckIn() {
             <label className="block text-sm">Note for the event team (optional)
               <textarea value={note} onChange={event => setNote(event.target.value)} maxLength={500} rows={3} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-white" />
             </label>
-            <button type="submit" disabled={submitting} className="rounded-lg bg-cyan-500 px-4 py-3 text-sm font-semibold text-slate-950 disabled:opacity-50">{submitting ? 'Submitting…' : 'Confirm my arrival'}</button>
+            <button type="submit" disabled={submitting || submissionUncertain} className="rounded-lg bg-cyan-500 px-4 py-3 text-sm font-semibold text-slate-950 disabled:opacity-50">{submitting ? 'Submitting…' : 'Confirm my arrival'}</button>
           </form>}
         </> : <p role="alert" className="text-sm text-red-300">{error || 'This check-in link is unavailable.'}</p>}
         <p className="text-xs text-slate-500">Submitting this form does not mark you present or assign a room. A volunteer must verify your arrival.</p>
