@@ -17,9 +17,9 @@ def get_twilio_voice_url() -> str | None:
     public_base_url = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
     return f"{public_base_url}/api/voice/incoming" if public_base_url else None
 
-# Mock mode is enabled by default.
-# Real Twilio calls require explicit configuration.
-MOCK_CALLS = os.getenv("MOCK_CALLS", "true").lower() == "true"
+# Mock mode is enabled by default; runtime admin changes are process-local.
+# Every backend restart returns to the environment default (true in production).
+MOCK_CALLS = os.getenv("MOCK_CALLS", "true").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def start_outbound_call(

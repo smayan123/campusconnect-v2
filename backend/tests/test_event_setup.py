@@ -348,3 +348,112 @@ def test_duplicate_active_hospitality_request_is_rejected_but_completed_request_
         retry = client.post("/api/event/setup/hospitality/requests", json=payload)
         assert retry.status_code == 200
 
+
+
+
+def test_volunteer_directory_create_list_and_delete(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "volunteers.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        created = client.post(
+            "/api/event/setup/volunteers",
+            json={"name": "Aarav Volunteer", "role": "Check-in desk", "phone": "+919876543210"},
+        )
+        assert created.status_code == 200
+        volunteer = created.json()
+        assert volunteer["name"] == "Aarav Volunteer"
+        assert volunteer["role"] == "Check-in desk"
+        assert volunteer["phone"] == "+919876543210"
+
+        listed = client.get("/api/event/setup/volunteers")
+        assert listed.status_code == 200
+        assert any(item["id"] == volunteer["id"] for item in listed.json())
+
+        deleted = client.delete(f"/api/event/setup/volunteers/{volunteer['id']}")
+        assert deleted.status_code == 200
+        assert all(item["id"] != volunteer["id"] for item in client.get("/api/event/setup/volunteers").json())
+
+        missing = client.delete(f"/api/event/setup/volunteers/{volunteer['id']}")
+        assert missing.status_code == 404
+
+
+
+def test_organizer_contact_directory_is_editable_and_persistent(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "organizer-contacts.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        contacts = client.get("/api/event/setup/contacts")
+        assert contacts.status_code == 200
+        assert len(contacts.json()) == 10
+
+        updated = client.put(
+            "/api/event/setup/contacts/ORGANIZER-01",
+            json={
+                "name": "Event Control Desk",
+                "role": "Incident escalation",
+                "phone": "+919876543210",
+                "email": "control@example.org",
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["name"] == "Event Control Desk"
+        assert updated.json()["role"] == "Incident escalation"
+
+        refreshed = client.get("/api/event/setup/contacts").json()
+        saved = next(item for item in refreshed if item["id"] == "ORGANIZER-01")
+        assert saved["phone"] == "+919876543210"
+        assert saved["email"] == "control@example.org"
+
+        missing = client.put(
+            "/api/event/setup/contacts/UNKNOWN",
+            json={"name": "Nobody", "role": "Unknown"},
+        )
+        assert missing.status_code == 404
+
+
+
+def test_judge_reminder_queue_is_deduplicated_and_in_app_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "judge-reminders.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        first = client.post("/api/event/setup/judges/reminders/queue")
+        assert first.status_code == 200
+        payload = first.json()
+        assert payload["queued"] == 10
+        assert payload["interval_minutes"] == 20
+        assert payload["delivery"] == "in_app_simulation_only"
+        assert all(item["kind"] == "judge_reminder" for item in payload["notifications"])
+
+        second = client.post("/api/event/setup/judges/reminders/queue")
+        assert second.status_code == 200
+        assert second.json()["queued"] == 0
+
+        listed = client.get("/api/event/setup/notifications").json()
+        reminders = [item for item in listed if item.get("kind") == "judge_reminder"]
+        assert len(reminders) == 10

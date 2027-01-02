@@ -10,6 +10,7 @@ type SetupSummary = {
   organizer_contacts: number
 }
 type Room = { room_number: string; floor: number; status: string; team_id: string | null; judge_id?: string | null }
+type OrganizerContact = { id: string; name: string; role: string; phone: string | null; email: string | null }
 type Judge = { id: string; name: string; company: string; title: string; email: string | null; phone: string | null; assigned_room: string | null; check_in_status: string; check_in_link_created_at?: string | null; self_check_in_submitted_at?: string | null; self_check_in_note?: string }
 
 const panel = 'rounded-lg border border-slate-800 bg-slate-900 p-4'
@@ -19,6 +20,8 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
   const [summary, setSummary] = useState<SetupSummary | null>(null)
   const [rooms, setRooms] = useState<Room[]>([])
   const [judges, setJudges] = useState<Judge[]>([])
+  const [contacts, setContacts] = useState<OrganizerContact[]>([])
+  const [contactDrafts, setContactDrafts] = useState<Record<string, OrganizerContact>>({})
   const [judgeNames, setJudgeNames] = useState<Record<string, string>>({})
   const [volunteerName, setVolunteerName] = useState('')
   const [judgeLinks, setJudgeLinks] = useState<Record<string, string>>({})
@@ -32,20 +35,23 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
     setLoading(true)
     setError('')
     try {
-      const [summaryResponse, roomsResponse, judgesResponse] = await Promise.all([
+      const [summaryResponse, roomsResponse, judgesResponse, contactsResponse] = await Promise.all([
         apiFetch('/api/event/setup/summary', {}, csrfToken),
         apiFetch('/api/event/setup/rooms', {}, csrfToken),
         apiFetch('/api/event/setup/judges', {}, csrfToken),
+        apiFetch('/api/event/setup/contacts', {}, csrfToken),
       ])
-      const [summaryData, roomData, judgeData] = await Promise.all([
-        summaryResponse.json(), roomsResponse.json(), judgesResponse.json(),
+      const [summaryData, roomData, judgeData, contactData] = await Promise.all([
+        summaryResponse.json(), roomsResponse.json(), judgesResponse.json(), contactsResponse.json(),
       ])
-      if (!summaryResponse.ok || !roomsResponse.ok || !judgesResponse.ok) {
-        throw new Error(summaryData.detail || roomData.detail || judgeData.detail || 'Could not load event foundation')
+      if (!summaryResponse.ok || !roomsResponse.ok || !judgesResponse.ok || !contactsResponse.ok) {
+        throw new Error(summaryData.detail || roomData.detail || judgeData.detail || contactData.detail || 'Could not load event foundation')
       }
       setSummary(summaryData)
       setRooms(roomData)
       setJudges(judgeData)
+      setContacts(contactData)
+      setContactDrafts(Object.fromEntries(contactData.map((contact: OrganizerContact) => [contact.id, contact])))
       setJudgeNames(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.name])))
       setEventDate(summaryData.config.event_start_date || '')
     } catch (err) {
@@ -72,6 +78,32 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
     } finally {
       setSaving(false)
     }
+  }
+
+  async function queueJudgeReminders() {
+    setSaving(true); setError(''); setNotice('')
+    try {
+      const response = await apiFetch('/api/event/setup/judges/reminders/queue', { method: 'POST' }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not queue judge reminders')
+      setNotice(`Queued ${data.queued} in-app judge reminder(s). Already verified present: ${data.skipped_already_verified}. Duplicate reminders within the same 20-minute window are prevented.`)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not queue judge reminders') }
+    finally { setSaving(false) }
+  }
+
+  async function saveContact(contact: OrganizerContact) {
+    const draft = contactDrafts[contact.id] || contact
+    setSaving(true); setError(''); setNotice('')
+    try {
+      const response = await apiFetch(`/api/event/setup/contacts/${encodeURIComponent(contact.id)}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: draft.name, role: draft.role, phone: draft.phone || null, email: draft.email || null }),
+      }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not save organizer contact')
+      setNotice(`Saved organizer contact ${data.name}.`); await refresh()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not save organizer contact') }
+    finally { setSaving(false) }
   }
 
   async function saveJudge(judge: Judge) {
@@ -221,7 +253,7 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
           </div>
         </div>
         <div className={panel}>
-          <h3 className="mb-2 font-semibold">Judge directory</h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Judge directory</h3><button type="button" className={button} onClick={() => void queueJudgeReminders()} disabled={saving}>Queue 20-minute reminders</button></div>
           <p className="mb-3 text-xs text-slate-500">Demo roster uses public CEO names as sample personas. A spare room is assigned automatically only after a volunteer verifies a judge as present.</p>
           <label className="mb-3 block text-sm text-slate-300">Volunteer name
             <input value={volunteerName} onChange={event => setVolunteerName(event.target.value)} placeholder="Name of volunteer verifying check-in" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" />
@@ -257,7 +289,28 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
           </div>
         </div>
       </div>
-      <p className="text-xs text-slate-500">CEO names are sample demo personas, not confirmed event attendees. All 200 participants start as unchecked. Judge rooms are assigned from the spare-room pool after verified check-in. No real phone calls or messages are sent.</p>
+
+      <div className={panel}>
+        <h3 className="mb-1 font-semibold">Organizer contact directory</h3>
+        <p className="mb-3 text-xs text-slate-500">Replace these placeholders with the event’s actual escalation contacts. No contact is messaged or called from this directory.</p>
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {contacts.map(contact => {
+            const draft = contactDrafts[contact.id] || contact
+            return <div key={contact.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+              <p className="mb-2 text-xs text-slate-500">{contact.id}</p>
+              <div className="grid gap-2">
+                <input aria-label="Organizer name" value={draft.name} onChange={event => setContactDrafts(old => ({ ...old, [contact.id]: { ...draft, name: event.target.value } }))} placeholder="Name" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white" />
+                <input aria-label="Organizer role" value={draft.role} onChange={event => setContactDrafts(old => ({ ...old, [contact.id]: { ...draft, role: event.target.value } }))} placeholder="Role" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white" />
+                <input aria-label="Organizer phone" value={draft.phone || ''} onChange={event => setContactDrafts(old => ({ ...old, [contact.id]: { ...draft, phone: event.target.value } }))} placeholder="Phone" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white" />
+                <input aria-label="Organizer email" value={draft.email || ''} onChange={event => setContactDrafts(old => ({ ...old, [contact.id]: { ...draft, email: event.target.value } }))} placeholder="Email" className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white" />
+                <button type="button" className={button} onClick={() => void saveContact(contact)} disabled={saving || !draft.name.trim()}>Save contact</button>
+              </div>
+            </div>
+          })}
+        </div>
+        {!loading && contacts.length === 0 && <p className="text-sm text-slate-500">No organizer contacts yet. Seed the event foundation to create directory slots.</p>}
+      </div>
+      <p className="text-xs text-slate-500">CEO names are sample demo personas, not confirmed event attendees. All 200 participants start as unchecked. Judge rooms are assigned from the spare-room pool after verified check-in. Reminder batches create deduplicated in-app records only; no SMS or calls are sent.</p>
     </section>
   )
 }

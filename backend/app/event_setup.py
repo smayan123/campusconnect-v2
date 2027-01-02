@@ -85,6 +85,10 @@ def init_db() -> None:
             contact_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS event_setup_volunteers (
+            volunteer_id TEXT PRIMARY KEY,
+            data TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS event_hospitality_requests (
             request_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
@@ -788,6 +792,71 @@ def list_contacts() -> list[dict[str, Any]]:
     return _read_all("event_setup_contacts", "contact_id")
 
 
+class OrganizerContactUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    role: str = Field(default="", max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+    email: str | None = Field(default=None, max_length=254)
+
+
+@router.put("/contacts/{contact_id}")
+def update_contact(contact_id: str, data: OrganizerContactUpdate) -> dict[str, Any]:
+    contact = {
+        "id": contact_id,
+        "name": data.name.strip(),
+        "role": data.role.strip(),
+        "phone": data.phone.strip() if data.phone else None,
+        "email": data.email.strip() if data.email else None,
+    }
+    if not contact["name"]:
+        raise HTTPException(422, "Organizer contact name is required.")
+    with connect() as db:
+        row = db.execute(
+            "SELECT 1 FROM event_setup_contacts WHERE contact_id=?", (contact_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Organizer contact not found.")
+        _save(db, "event_setup_contacts", "contact_id", contact_id, contact)
+    return contact
+
+
+class VolunteerCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    role: str = Field(default="Event volunteer", max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+
+
+@router.get("/volunteers")
+def list_volunteers() -> list[dict[str, Any]]:
+    return _read_all("event_setup_volunteers", "volunteer_id")
+
+
+@router.post("/volunteers")
+def create_volunteer(data: VolunteerCreate) -> dict[str, Any]:
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Volunteer name is required.")
+    volunteer = {
+        "id": f"VOL-{uuid.uuid4().hex[:8].upper()}",
+        "name": name,
+        "role": data.role.strip() or "Event volunteer",
+        "phone": data.phone.strip() if data.phone else None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with connect() as db:
+        _save(db, "event_setup_volunteers", "volunteer_id", volunteer["id"], volunteer)
+    return volunteer
+
+
+@router.delete("/volunteers/{volunteer_id}")
+def delete_volunteer(volunteer_id: str) -> dict[str, Any]:
+    with connect() as db:
+        cursor = db.execute("DELETE FROM event_setup_volunteers WHERE volunteer_id = ?", (volunteer_id,))
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Volunteer not found.")
+    return {"success": True, "id": volunteer_id}
+
+
 
 def upsert_event_notification(
     dedupe_key: str,
@@ -871,6 +940,67 @@ def list_event_notifications(
             (limit, offset),
         ).fetchall()
     return [json.loads(row["data"]) for row in rows]
+
+
+@router.post("/judges/reminders/queue")
+def queue_judge_reminders() -> dict[str, Any]:
+    """Queue deduplicated in-app reminders for judges not yet verified present.
+
+    The 20-minute bucket prevents duplicate reminders from repeated requests.
+    This creates in-app records only; it never sends SMS or places calls.
+    """
+    now_value = datetime.now(timezone.utc)
+    bucket = int(now_value.timestamp() // 1200)
+    timestamp = now_value.isoformat()
+    queued: list[dict[str, Any]] = []
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        judges = [json.loads(row["data"]) for row in db.execute(
+            "SELECT data FROM event_setup_judges ORDER BY judge_id"
+        ).fetchall()]
+        for judge in judges:
+            if judge.get("check_in_status", "unchecked") == "present":
+                continue
+            judge_id = judge.get("id") or judge.get("judge_id")
+            if not judge_id:
+                continue
+            dedupe_key = f"judge-reminder:{judge_id}:{bucket}"
+            existing = db.execute(
+                "SELECT notification_id FROM event_notifications WHERE dedupe_key=?",
+                (dedupe_key,),
+            ).fetchone()
+            if existing is not None:
+                continue
+            notification = {
+                "id": "NTF-" + uuid.uuid4().hex[:10].upper(),
+                "dedupe_key": dedupe_key,
+                "kind": "judge_reminder",
+                "title": "Judge check-in reminder",
+                "message": f"Reminder queued for {judge.get('name', judge_id)}: please complete check-in and wait for volunteer verification.",
+                "entity_id": judge_id,
+                "entity_type": "judge",
+                "team_name": f"Judge · {judge.get('name', judge_id)}",
+                "status": "open",
+                "severity": "info",
+                "created_at": timestamp,
+                "updated_at": timestamp,
+                "timeline": [{"event": "judge_reminder_queued", "at": timestamp}],
+                "delivery": "in_app_simulation_only",
+                "interval_minutes": 20,
+            }
+            db.execute(
+                "INSERT INTO event_notifications(notification_id,dedupe_key,data) VALUES(?,?,?)",
+                (notification["id"], dedupe_key, json.dumps(notification)),
+            )
+            queued.append(notification)
+    return {
+        "success": True,
+        "queued": len(queued),
+        "skipped_already_verified": sum(j.get("check_in_status") == "present" for j in judges),
+        "interval_minutes": 20,
+        "delivery": "in_app_simulation_only",
+        "notifications": queued,
+    }
 
 
 @router.post("/notifications/{notification_id}/acknowledge")

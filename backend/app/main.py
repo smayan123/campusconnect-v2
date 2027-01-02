@@ -30,8 +30,10 @@ from app.ai.voice_handler import (
     process_voice_response,
     process_eta_response,
 )
-from app.twilio_service import MOCK_CALLS, start_outbound_call
-from app import event_intelligence, event_setup, team_checkin, event_watcher
+from app import event_intelligence, event_setup, team_checkin, event_watcher, twilio_service
+from app.twilio_service import start_outbound_call
+
+MOCK_CALLS = twilio_service.MOCK_CALLS
 
 event_intelligence_router = event_intelligence.router
 
@@ -216,6 +218,11 @@ class ActionExecuteRequest(BaseModel):
     to_number: str | None = None
     participant_name: str = "Participant"
     confirm_real_call: bool = False
+
+
+class CallModeUpdate(BaseModel):
+    mode: Literal["mock", "live"]
+    confirm_live_mode: bool = False
 
 
 class ActionStatusUpdate(BaseModel):
@@ -871,6 +878,31 @@ def home():
 @app.get("/health")
 def health():
     return {"status": "healthy"}
+
+
+def _live_calls_allowed() -> bool:
+    return os.getenv("ALLOW_REAL_CALLS", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+@app.get("/api/settings/call-mode")
+def get_call_mode(_: AuthenticatedSession = Depends(require_authenticated_session)):
+    return {"mode": "mock" if MOCK_CALLS else "live", "mock_calls": MOCK_CALLS, "live_calls_allowed": _live_calls_allowed()}
+
+
+@app.post("/api/settings/call-mode")
+def update_call_mode(data: CallModeUpdate, _: AuthenticatedSession = Depends(require_authenticated_session)):
+    global MOCK_CALLS
+    if data.mode == "live":
+        if not data.confirm_live_mode:
+            raise HTTPException(status_code=400, detail="Explicit confirmation is required to select live mode.")
+        if not _live_calls_allowed():
+            raise HTTPException(status_code=409, detail="Live mode is locked. Configure ALLOW_REAL_CALLS=true on the backend only after Twilio credentials and a verified test recipient are ready.")
+        MOCK_CALLS = False
+        twilio_service.MOCK_CALLS = False
+    else:
+        MOCK_CALLS = True
+        twilio_service.MOCK_CALLS = True
+    return {"mode": "mock" if MOCK_CALLS else "live", "mock_calls": MOCK_CALLS, "live_calls_allowed": _live_calls_allowed()}
 
 
 @app.get("/api/calls", dependencies=[Depends(require_authenticated_session)])

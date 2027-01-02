@@ -8,6 +8,8 @@ import JudgeCheckIn from './JudgeCheckIn'
 import Hospitality from './Hospitality'
 import OverviewMilestones from './OverviewMilestones'
 import Notifications from './Notifications'
+import WorkflowGuide from './WorkflowGuide'
+import Datasets from './Datasets'
 import {
   apiFetch,
   getCalls,
@@ -19,6 +21,9 @@ import {
   type OutboundCallResponse,
   type ParticipantAnalysis,
   type ActionRecord,
+  getCallModeSettings,
+  updateCallMode,
+  type CallModeSettings,
 } from './services/api'
 
 type Page =
@@ -31,6 +36,10 @@ type Page =
   | 'Notifications'
   | 'AI Tester'
   | 'Action Queue'
+  | 'Workflow'
+  | 'Call Configuration'
+  | 'Datasets'
+  | 'Hospitality'
 
 type DetailedCall = CallRecord & {
   phoneNumber?: string
@@ -94,6 +103,10 @@ const navigation: Page[] = [
   'Notifications',
   'AI Tester',
   'Action Queue',
+  'Workflow',
+  'Call Configuration',
+  'Datasets',
+  'Hospitality',
 ]
 
 const roomStages: RoomChange['status'][] = [
@@ -113,6 +126,10 @@ const callStatuses: CallStatus[] = [
 function App() {
   const [authStatus, setAuthStatus] = useState<'checking' | 'anonymous' | 'authenticated'>('checking')
   const [csrfToken, setCsrfToken] = useState('')
+  const [callModeSettings, setCallModeSettings] = useState<CallModeSettings | null>(null)
+  const [callModeLoading, setCallModeLoading] = useState(false)
+  const [callModeError, setCallModeError] = useState('')
+  const [callModeNotice, setCallModeNotice] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [loginError, setLoginError] = useState('')
   const [loginLoading, setLoginLoading] = useState(false)
@@ -342,6 +359,39 @@ function App() {
     }
   }
 
+  function saveEventDaySnapshot() {
+    const snapshot = {
+      product: 'CampusConnect',
+      saved_at: new Date().toISOString(),
+      timezone: 'Asia/Kolkata',
+      incidents,
+      calls,
+      room_changes: roomChanges,
+      actions,
+    }
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `campusconnect-event-day-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  async function handleCallModeChange(mode: 'mock' | 'live') {
+    if (mode === 'live' && !window.confirm('Switch to LIVE mode? This will not place a call. Individual real calls still require separate organizer confirmation.')) return
+    setCallModeLoading(true); setCallModeError(''); setCallModeNotice('')
+    try {
+      const settings = await updateCallMode(mode, csrfToken, mode === 'live')
+      setCallModeSettings(settings)
+      setCallModeNotice(mode === 'mock' ? 'Mock mode is active. No real phone calls will be placed.' : 'Live mode selected. Each real call still requires explicit confirmation.')
+    } catch (error) {
+      setCallModeError(error instanceof Error ? error.message : 'Could not update call mode')
+    } finally { setCallModeLoading(false) }
+  }
+
   async function handleActionStatusUpdate(
     actionId: string,
     status: 'Approved' | 'Rejected'
@@ -384,8 +434,13 @@ function App() {
 
   async function handleExecuteAction(action: DashboardAction) {
     const isHelpIncident = action.type === 'help_incident'
+    const isCallAction = ['help_incident', 'participant_call', 'team_lead_followup'].includes(action.type)
     const toNumber = (actionPhoneNumbers[action.id] || '').trim()
     const participant = (actionParticipantNames[action.id] || '').trim()
+
+    if (isCallAction && callModeSettings?.mode === 'live' && !window.confirm(
+      'Place a REAL phone call through Twilio to the selected recipient? Make sure the recipient has agreed to receive this call.'
+    )) return
 
     if (isHelpIncident && !toNumber) {
       setActionExecutionError(`Enter a phone number for ${action.id} before starting the mock call.`)
@@ -405,9 +460,9 @@ function App() {
         ? {
             to_number: toNumber,
             participant_name: participant || 'CampusConnect Participant',
-            confirm_real_call: false,
+            confirm_real_call: isCallAction && callModeSettings?.mode === 'live',
           }
-        : { confirm_real_call: false }
+        : { confirm_real_call: isCallAction && callModeSettings?.mode === 'live' }
 
       const response = await apiFetch(
         `/api/actions/${encodeURIComponent(action.id)}/execute`,
@@ -472,6 +527,7 @@ function App() {
     void loadCalls()
     void loadRoomChanges()
     void loadActions()
+    void getCallModeSettings(csrfToken).then(setCallModeSettings).catch((error) => setCallModeError(error instanceof Error ? error.message : 'Could not load call mode'))
   }, [authStatus, csrfToken])
 
   useEffect(() => {
@@ -781,6 +837,11 @@ function App() {
               ))}
             </section>
 
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div><h3 className="font-semibold">Save the Event Day</h3><p className="mt-1 text-xs text-slate-400">Export the current incident, call, room-change and action history as a portable JSON snapshot.</p></div>
+              <button type="button" className={buttonClass} onClick={saveEventDaySnapshot}>Download event-day snapshot</button>
+            </div>
+
             <OverviewMilestones csrfToken={csrfToken} />
 
             <section className={cardClass}>
@@ -884,8 +945,21 @@ function App() {
           </div>
         )}
 
+        {activePage === 'Workflow' && <WorkflowGuide onNavigate={(page) => setActivePage(page as Page)} />}
+        {activePage === 'Call Configuration' && (
+          <section className={cardClass}>
+            <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 className="text-lg font-semibold">Outbound call mode</h3><p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Switch between simulated calls and Twilio. Mock mode is the safe default and returns to the backend environment setting after a restart.</p></div><span className={`rounded-full px-3 py-1 text-xs font-semibold ${callModeSettings?.mode === 'mock' ? 'bg-emerald-500/10 text-emerald-300' : 'bg-amber-500/10 text-amber-300'}`}>{callModeSettings ? (callModeSettings.mode === 'mock' ? 'MOCK MODE' : 'LIVE MODE') : 'Loading mode…'}</span></div>
+            {callModeError && <p role="alert" className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{callModeError}</p>}{callModeNotice && <p role="status" className="mt-4 rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-300">{callModeNotice}</p>}
+            <div className="mt-6 grid gap-4 md:grid-cols-2">
+              <button type="button" disabled={callModeLoading || !callModeSettings || callModeSettings.mode === 'mock'} onClick={() => void handleCallModeChange('mock')} className={`rounded-xl border p-5 text-left ${callModeSettings?.mode === 'mock' ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-slate-700 bg-slate-950 hover:border-cyan-500'}`}><p className="font-semibold text-emerald-300">Mock calls · ON</p><p className="mt-2 text-sm leading-6 text-slate-400">Simulates calls, creates mock records and never contacts a phone number.</p><p className="mt-4 text-xs text-slate-500">Recommended for development, demos and testing.</p></button>
+              <button type="button" disabled={callModeLoading || !callModeSettings?.live_calls_allowed || callModeSettings.mode === 'live'} onClick={() => void handleCallModeChange('live')} className={`rounded-xl border p-5 text-left ${callModeSettings?.mode === 'live' ? 'border-amber-500/50 bg-amber-500/10' : 'border-slate-700 bg-slate-950 hover:border-amber-500 disabled:cursor-not-allowed disabled:opacity-50'}`}><p className="font-semibold text-amber-300">Live Twilio calls · OFF</p><p className="mt-2 text-sm leading-6 text-slate-400">Uses the configured Twilio number to place real calls. Requires server-side ALLOW_REAL_CALLS=true and Twilio credentials.</p><p className="mt-4 text-xs text-slate-500">{callModeSettings?.live_calls_allowed ? 'Available with explicit confirmation.' : 'Locked by backend safety configuration.'}</p></button>
+            </div><p className="mt-5 text-xs leading-5 text-slate-500">Changing this setting does not place a call. Live calling remains locked until the backend operator deliberately enables it. Each real action still requires separate confirmation.</p>
+          </section>
+        )}
         {activePage === 'Notifications' && <Notifications csrfToken={csrfToken} />}
-        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><TeamCheckIn csrfToken={csrfToken} /><Hospitality csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
+        {activePage === 'Datasets' && <><Datasets csrfToken={csrfToken} /><EventFoundation csrfToken={csrfToken} /></>}
+        {activePage === 'Event Intelligence' && <><TeamCheckIn csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
+        {activePage === 'Hospitality' && <Hospitality csrfToken={csrfToken} />}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (

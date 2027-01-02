@@ -34,6 +34,53 @@ def _approved_help_action():
     return action
 
 
+def test_call_mode_settings_are_authenticated_and_default_to_mock(client, monkeypatch):
+    monkeypatch.delenv("ALLOW_REAL_CALLS", raising=False)
+    monkeypatch.setattr(main, "MOCK_CALLS", True)
+    monkeypatch.setattr(twilio_service, "MOCK_CALLS", True)
+
+    settings = client.get("/api/settings/call-mode")
+    assert settings.status_code == 200
+    assert settings.json() == {
+        "mode": "mock",
+        "mock_calls": True,
+        "live_calls_allowed": False,
+    }
+
+
+def test_call_mode_can_be_switched_to_mock_and_live_is_locked_by_default(client, monkeypatch):
+    monkeypatch.delenv("ALLOW_REAL_CALLS", raising=False)
+    monkeypatch.setattr(main, "MOCK_CALLS", False)
+    monkeypatch.setattr(twilio_service, "MOCK_CALLS", False)
+
+    mock_response = client.post(
+        "/api/settings/call-mode",
+        json={"mode": "mock", "confirm_live_mode": False},
+    )
+    assert mock_response.status_code == 200
+    assert mock_response.json()["mode"] == "mock"
+    assert main.MOCK_CALLS is True
+    assert twilio_service.MOCK_CALLS is True
+
+    live_response = client.post(
+        "/api/settings/call-mode",
+        json={"mode": "live", "confirm_live_mode": True},
+    )
+    assert live_response.status_code == 409
+    assert main.MOCK_CALLS is True
+    assert twilio_service.MOCK_CALLS is True
+
+
+def test_live_mode_requires_explicit_confirmation_even_when_server_allows_it(client, monkeypatch):
+    monkeypatch.setenv("ALLOW_REAL_CALLS", "true")
+    response = client.post(
+        "/api/settings/call-mode",
+        json={"mode": "live", "confirm_live_mode": False},
+    )
+    assert response.status_code == 400
+    assert main.MOCK_CALLS is True
+
+
 def test_execute_endpoint_consumes_payload_and_creates_unique_mock_call(
     client, monkeypatch
 ):
