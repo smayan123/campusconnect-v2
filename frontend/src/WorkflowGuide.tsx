@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-type Page = 'Overview' | 'Event Intelligence' | 'Incidents' | 'Live calls' | 'Approvals' | 'Room changes' | 'Notifications' | 'AI Tester' | 'Action Queue' | 'Call Configuration'
+type Page = 'Overview' | 'Event Intelligence' | 'Incidents' | 'Live calls' | 'Approvals' | 'Room changes' | 'Notifications' | 'AI Tester' | 'Action Queue' | 'Call Configuration' | 'Datasets'
 const steps = [
 {title:'1. Prepare the event',where:'Event Intelligence → Event Foundation; Overview → Milestones',when:'Before event day.',items:['Review the event foundation and setup details.','Verify teams, participants, judges, volunteers, rooms and event timings in the available setup panels.','Set check-in, judging and other key milestones in Overview.','Confirm the information is consistent before sharing check-in links.'],result:'The organizer workspace is ready for event-day operations.'},
 {title:'2. Run participant and judge check-in',where:'Event Intelligence → Team Check-In; team leader link; judge check-in link',when:'During the official check-in window.',items:['Generate or copy the correct team leader check-in link.','Share it with the leader of the matching team.','Review the submitted arrival details in the organizer console.','Have the responsible volunteer verify physical arrival before marking attendance complete.','Use the judge check-in link and review judge submissions.'],result:'Submissions are recorded and physical attendance is verified by event staff.'},
