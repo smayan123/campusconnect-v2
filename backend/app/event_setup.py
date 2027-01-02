@@ -831,17 +831,24 @@ def upsert_event_notification(
             return notification
         notification = json.loads(row["data"])
         previous_status = notification.get("status")
+        # An organizer acknowledgement stays acknowledged while the underlying
+        # condition remains active. A later scan can still resolve it.
+        effective_status = (
+            "acknowledged"
+            if previous_status == "acknowledged" and status == "open"
+            else status
+        )
         notification.update({
             "title": title,
             "message": message,
             "team_name": team_name,
-            "status": status,
+            "status": effective_status,
             "severity": severity,
             "updated_at": timestamp,
         })
-        if previous_status != status:
+        if previous_status != effective_status:
             notification.setdefault("timeline", []).append({
-                "event": f"notification_{status}",
+                "event": f"notification_{effective_status}",
                 "at": timestamp,
             })
         db.execute(
@@ -865,6 +872,34 @@ def list_event_notifications(
         ).fetchall()
     return [json.loads(row["data"]) for row in rows]
 
+
+@router.post("/notifications/{notification_id}/acknowledge")
+def acknowledge_event_notification(notification_id: str) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT data FROM event_notifications WHERE notification_id=?",
+            (notification_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Notification not found")
+        notification = json.loads(row["data"])
+        if notification.get("status") == "resolved":
+            raise HTTPException(409, "Resolved notifications cannot be acknowledged")
+        if notification.get("status") != "acknowledged":
+            timestamp = datetime.now(timezone.utc).isoformat()
+            notification["status"] = "acknowledged"
+            notification["acknowledged_at"] = timestamp
+            notification["updated_at"] = timestamp
+            notification.setdefault("timeline", []).append({
+                "event": "notification_acknowledged",
+                "at": timestamp,
+            })
+            db.execute(
+                "UPDATE event_notifications SET data=? WHERE notification_id=?",
+                (json.dumps(notification), row["notification_id"]),
+            )
+    return notification
 
 
 class HospitalityRequestCreate(BaseModel):
