@@ -22,15 +22,54 @@ type OperationsSummary = {
   room_changes_pending: number
 }
 
-function milestoneTarget(startDate: string, milestone: Milestone): Date {
+const DEFAULT_EVENT_TIME_ZONE = 'Asia/Kolkata'
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function formatterFor(timeZone: string): Intl.DateTimeFormat {
+  const cached = formatterCache.get(timeZone)
+  if (cached) return cached
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+  formatterCache.set(timeZone, formatter)
+  return formatter
+}
+
+function effectiveTimeZone(timeZone: string | null | undefined): string {
+  const requested = timeZone?.trim() || DEFAULT_EVENT_TIME_ZONE
+  if (formatterCache.has(requested)) return requested
+  try {
+    formatterFor(requested)
+    return requested
+  } catch {
+    formatterFor(DEFAULT_EVENT_TIME_ZONE)
+    return DEFAULT_EVENT_TIME_ZONE
+  }
+}
+
+function milestoneTarget(startDate: string, milestone: Milestone, timeZone: string): Date {
   const [year, month, day] = startDate.split('-').map(Number)
   const date = new Date(Date.UTC(year, month - 1, day + milestone.day - 1))
-  const targetDate = [
-    date.getUTCFullYear(),
-    String(date.getUTCMonth() + 1).padStart(2, '0'),
-    String(date.getUTCDate()).padStart(2, '0'),
-  ].join('-')
-  return new Date(`${targetDate}T${milestone.time}:00+05:30`)
+  const [hour, minute] = milestone.time.split(':').map(Number)
+  const desiredUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, minute)
+  const formatter = formatterFor(effectiveTimeZone(timeZone))
+  let guess = desiredUtc
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const parts = formatter.formatToParts(new Date(guess))
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]))
+    const representedUtc = Date.UTC(
+      Number(values.year), Number(values.month) - 1, Number(values.day),
+      Number(values.hour), Number(values.minute),
+    )
+    guess = desiredUtc - (representedUtc - guess)
+  }
+  return new Date(guess)
 }
 
 function countdown(target: Date, now: number): string {
@@ -54,11 +93,12 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
 
   useEffect(() => {
     let active = true
-    void Promise.all([
-      apiFetch('/api/event/setup/summary', {}, csrfToken),
-      apiFetch('/api/event/summary', {}, csrfToken),
-    ])
-      .then(async ([setupResponse, operationsResponse]) => {
+    const load = async () => {
+      try {
+        const [setupResponse, operationsResponse] = await Promise.all([
+          apiFetch('/api/event/setup/summary', {}, csrfToken),
+          apiFetch('/api/event/summary', {}, csrfToken),
+        ])
         const [setupData, operationsData] = await Promise.all([
           setupResponse.json(), operationsResponse.json(),
         ])
@@ -68,12 +108,15 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
         if (active) {
           setSummary(setupData)
           setOperations(operationsData)
+          setError('')
         }
-      })
-      .catch(err => {
+      } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Could not load event overview')
-      })
-    return () => { active = false }
+      }
+    }
+    void load()
+    const interval = window.setInterval(() => void load(), 15000)
+    return () => { active = false; window.clearInterval(interval) }
   }, [csrfToken])
 
   useEffect(() => {
@@ -81,9 +124,11 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
     return () => window.clearInterval(interval)
   }, [])
 
+  const timeZone = effectiveTimeZone(summary?.config.timezone)
+
   const upcoming = summary?.config.event_start_date
     ? summary.config.milestones
-        .map(milestone => ({ milestone, target: milestoneTarget(summary.config.event_start_date as string, milestone) }))
+        .map(milestone => ({ milestone, target: milestoneTarget(summary.config.event_start_date as string, milestone, timeZone) }))
         .filter(item => item.target.getTime() > now)
         .sort((a, b) => a.target.getTime() - b.target.getTime())
         .slice(0, 4)
@@ -94,7 +139,7 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold">Event overview & countdowns</h3>
-          <p className="mt-1 text-sm text-slate-400">Live milestones in Asia/Kolkata time.</p>
+          <p className="mt-1 text-sm text-slate-400">Live milestones in {timeZone}.</p>
         </div>
         {summary && <p className="text-xs text-slate-500">{summary.teams} teams · {summary.judges} judges · {summary.rooms} rooms</p>}
       </div>
@@ -133,7 +178,7 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
           {upcoming.map(({ milestone, target }) => (
             <div key={milestone.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3">
               <p className="text-sm font-medium text-slate-200">{milestone.title}</p>
-              <p className="mt-1 text-xs text-slate-500">Day {milestone.day} · {milestone.time} IST</p>
+              <p className="mt-1 text-xs text-slate-500">Day {milestone.day} · {milestone.time} {timeZone}</p>
               <p className="mt-3 text-xl font-semibold tabular-nums text-cyan-300">{countdown(target, now)}</p>
             </div>
           ))}

@@ -967,18 +967,37 @@ def create_hospitality_request(data: HospitalityRequestCreate) -> dict[str, Any]
         team_name = team["name"]
 
     created = datetime.now(timezone.utc).isoformat()
-    request = {
-        "id": "HOSP-" + uuid.uuid4().hex[:10].upper(),
-        **data.model_dump(),
-        "requester_name": requester_name,
-        "team_name": team_name,
-        "status": "pending",
-        "created_at": created,
-        "updated_at": created,
-        "timeline": [{"event": "request_created", "at": created}],
-    }
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        existing_rows = db.execute(
+            """
+            SELECT data FROM event_hospitality_requests
+            WHERE json_extract(data, '$.requester_type')=?
+              AND json_extract(data, '$.requester_id')=?
+              AND json_extract(data, '$.category')=?
+              AND json_extract(data, '$.status') IN ('pending', 'approved')
+            """,
+            (data.requester_type, data.requester_id, data.category),
+        ).fetchall()
+        duplicate = next((
+            request for request in (json.loads(row["data"]) for row in existing_rows)
+            if str(request.get("item", "")).strip().casefold() == data.item.strip().casefold()
+        ), None)
+        if duplicate:
+            raise HTTPException(
+                409,
+                f"An active hospitality request already exists ({duplicate['id']})",
+            )
+        request = {
+            "id": "HOSP-" + uuid.uuid4().hex[:10].upper(),
+            **data.model_dump(),
+            "requester_name": requester_name,
+            "team_name": team_name,
+            "status": "pending",
+            "created_at": created,
+            "updated_at": created,
+            "timeline": [{"event": "request_created", "at": created}],
+        }
         _save(db, "event_hospitality_requests", "request_id", request["id"], request)
     return request
 

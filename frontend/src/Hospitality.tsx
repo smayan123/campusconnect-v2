@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { apiFetch } from './services/api'
 
 type Participant = { id: string; name: string }
@@ -42,11 +42,13 @@ export default function Hospitality({ csrfToken }: { csrfToken: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const refreshInFlight = useRef(false)
 
   const selectedTeam = useMemo(() => teams.find(team => team.id === teamId), [teams, teamId])
 
   const refresh = useCallback(async () => {
-    if (!csrfToken) return
+    if (!csrfToken || refreshInFlight.current) return
+    refreshInFlight.current = true
     try {
       const [requestResponse, teamResponse, judgeResponse] = await Promise.all([
         apiFetch('/api/event/setup/hospitality/requests', {}, csrfToken),
@@ -62,14 +64,21 @@ export default function Hospitality({ csrfToken }: { csrfToken: string }) {
       setRequests(requestData)
       setTeams(teamData)
       setJudges(judgeData)
+      setError('')
       if (!teamData.some((team: Team) => team.id === teamId)) setTeamId('')
       if (!judgeData.some((judge: Judge) => judge.id === judgeId)) setJudgeId('')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load hospitality requests')
+    } finally {
+      refreshInFlight.current = false
     }
   }, [csrfToken, teamId, judgeId])
 
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    void refresh()
+    const interval = window.setInterval(() => void refresh(), 15000)
+    return () => window.clearInterval(interval)
+  }, [refresh])
 
   async function createRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
