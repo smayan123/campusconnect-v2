@@ -140,3 +140,18 @@ export async function getActions(csrfToken = ''): Promise<ActionRecord[]> {
 
   return response.json();
 }
+
+
+export interface CallModeSettings { mode: 'mock' | 'live'; mock_calls: boolean; live_calls_allowed: boolean }
+export async function getCallModeSettings(csrfToken = ''): Promise<CallModeSettings> {
+  const response = await apiFetch('/api/settings/call-mode', {}, csrfToken)
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.detail || 'Could not load call mode settings')
+  return result as CallModeSettings
+}
+export async function updateCallMode(mode: 'mock' | 'live', csrfToken = '', confirmLiveMode = false): Promise<CallModeSettings> {
+  const response = await apiFetch('/api/settings/call-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, confirm_live_mode: confirmLiveMode }) }, csrfToken)
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.detail || 'Could not update call mode')
+  return result as CallModeSettings
+}
