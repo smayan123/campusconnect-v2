@@ -46,11 +46,11 @@ def test_watcher_creates_deduplicated_attendance_and_judge_alerts(tmp_path, monk
             (json.dumps(team),),
         )
         judge_row = db.execute(
-            "SELECT data FROM event_setup_judges WHERE judge_id='JUDGE-01'"
+            "SELECT data FROM event_setup_judges WHERE judge_id='J01'"
         ).fetchone()
         judge = json.loads(judge_row["data"])
         judge["check_in_status"] = "present"
-        event_setup._save(db, "event_setup_judges", "judge_id", "JUDGE-01", judge)
+        event_setup._save(db, "event_setup_judges", "judge_id", "J01", judge)
 
     event_watcher.scan_once(scan_time + timedelta(minutes=1))
     with event_setup.connect() as db:
@@ -60,7 +60,7 @@ def test_watcher_creates_deduplicated_attendance_and_judge_alerts(tmp_path, monk
         ).fetchone()["data"])
         judge_alert = json.loads(db.execute(
             "SELECT data FROM event_notifications WHERE dedupe_key=?",
-            ("judge-checkin-overdue:judging-starts:JUDGE-01",),
+            ("judge-checkin-overdue:judging-starts:J01",),
         ).fetchone()["data"])
     assert participant_alert["status"] == "resolved"
     assert judge_alert["status"] == "resolved"
