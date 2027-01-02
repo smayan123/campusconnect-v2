@@ -10,7 +10,7 @@ type SetupSummary = {
   organizer_contacts: number
 }
 type Room = { room_number: string; floor: number; status: string; team_id: string | null; judge_id?: string | null }
-type Judge = { id: string; name: string; company: string; title: string; email: string | null; phone: string | null; assigned_room: string | null; check_in_status: string }
+type Judge = { id: string; name: string; company: string; title: string; email: string | null; phone: string | null; assigned_room: string | null; check_in_status: string; check_in_link_created_at?: string | null; self_check_in_submitted_at?: string | null; self_check_in_note?: string }
 
 const panel = 'rounded-lg border border-slate-800 bg-slate-900 p-4'
 const button = 'rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm hover:border-cyan-500 disabled:opacity-50'
@@ -21,6 +21,7 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
   const [judges, setJudges] = useState<Judge[]>([])
   const [judgeNames, setJudgeNames] = useState<Record<string, string>>({})
   const [volunteerName, setVolunteerName] = useState('')
+  const [judgeLinks, setJudgeLinks] = useState<Record<string, string>>({})
   const [eventDate, setEventDate] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -91,6 +92,25 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save judge')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function generateJudgeLink(judge: Judge) {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch(`/api/event/setup/judges/${encodeURIComponent(judge.id)}/check-in-link`, { method: 'POST' }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not generate judge check-in link')
+      const url = `${window.location.origin}/judge-check-in/${data.token}`
+      setJudgeLinks(previous => ({ ...previous, [judge.id]: url }))
+      setNotice(`A private check-in link was generated for ${judge.name}. Any previous link for this judge is now invalid.`)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate judge check-in link')
     } finally {
       setSaving(false)
     }
@@ -220,11 +240,18 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-slate-400">ID: {judge.id} · Check-in: {judge.check_in_status} · Room: {judge.assigned_room ? 'Room ' + judge.assigned_room : 'Assigned on check-in'}</span>
                 <div className="flex flex-wrap gap-2">
+                  <button type="button" className={button} onClick={() => void generateJudgeLink(judge)} disabled={saving}>Generate judge link</button>
                   <button type="button" className={button} onClick={() => void saveJudge(judge)} disabled={saving || !(judgeNames[judge.id] || '').trim()}>Save name</button>
                   <button type="button" className={button} onClick={() => void verifyJudge(judge, 'present')} disabled={saving || judge.check_in_status === 'present'}>Verify present</button>
                   <button type="button" className={button} onClick={() => void verifyJudge(judge, 'absent')} disabled={saving || judge.check_in_status === 'absent'}>Mark absent</button>
                 </div>
               </div>
+              {judgeLinks[judge.id] && <div className="mt-2 break-all text-xs text-cyan-300"><a href={judgeLinks[judge.id]} target="_blank" rel="noreferrer">{judgeLinks[judge.id]}</a></div>}
+              <p className="mt-2 text-xs text-slate-400">
+                {judge.self_check_in_submitted_at
+                  ? `Judge submitted arrival at ${new Date(judge.self_check_in_submitted_at).toLocaleString()}. Volunteer verification is still required.${judge.self_check_in_note ? ` Note: ${judge.self_check_in_note}` : ''}`
+                  : judge.check_in_link_created_at ? 'Private link generated · Awaiting judge submission' : 'No judge link generated'}
+              </p>
             </div>)}
             {!loading && judges.length === 0 && <p className="text-sm text-slate-500">No judges seeded yet.</p>}
           </div>
