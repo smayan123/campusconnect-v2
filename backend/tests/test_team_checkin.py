@@ -150,3 +150,42 @@ def test_leader_checkin_link_is_invalidated_when_reissued(tmp_path, monkeypatch)
         assert first != second
         assert client.get(f"/api/public/team-check-in/{first}").status_code == 404
         assert client.get(f"/api/public/team-check-in/{second}").status_code == 200
+
+
+def test_verified_arrival_resolves_existing_missing_participant_incident(tmp_path, monkeypatch):
+    database_path = tmp_path / "checkin-resolve-incident.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        absent = client.post(
+            "/api/event/check-in/TEAM-01/verify",
+            json={
+                "participant_id": "T01-P03",
+                "status": "absent",
+                "verifier": "Volunteer 1",
+            },
+        )
+        assert absent.status_code == 200
+        incident_id = absent.json()["incident"]["id"]
+
+        present = client.post(
+            "/api/event/check-in/TEAM-01/verify",
+            json={
+                "participant_id": "T01-P03",
+                "status": "present",
+                "verifier": "Volunteer 2",
+            },
+        )
+        assert present.status_code == 200
+        assert present.json()["participant"]["status"] == "present"
+        assert present.json()["incident"]["id"] == incident_id
+        assert present.json()["incident"]["status"] == "resolved"
+
+        incidents = client.get("/api/event/incidents").json()
+        linked = [item for item in incidents if item["id"] == incident_id]
+        assert len(linked) == 1
+        assert linked[0]["status"] == "resolved"
+        assert linked[0]["timeline"][-1]["event"] == "participant_verified_present"
