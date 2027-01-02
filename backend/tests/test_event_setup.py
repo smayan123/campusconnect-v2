@@ -426,3 +426,34 @@ def test_organizer_contact_directory_is_editable_and_persistent(tmp_path, monkey
             json={"name": "Nobody", "role": "Unknown"},
         )
         assert missing.status_code == 404
+
+
+
+def test_judge_reminder_queue_is_deduplicated_and_in_app_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "judge-reminders.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        first = client.post("/api/event/setup/judges/reminders/queue")
+        assert first.status_code == 200
+        payload = first.json()
+        assert payload["queued"] == 10
+        assert payload["interval_minutes"] == 20
+        assert payload["delivery"] == "in_app_simulation_only"
+        assert all(item["kind"] == "judge_reminder" for item in payload["notifications"])
+
+        second = client.post("/api/event/setup/judges/reminders/queue")
+        assert second.status_code == 200
+        assert second.json()["queued"] == 0
+
+        listed = client.get("/api/event/setup/notifications").json()
+        reminders = [item for item in listed if item.get("kind") == "judge_reminder"]
+        assert len(reminders) == 10
