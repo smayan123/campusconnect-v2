@@ -219,6 +219,37 @@ def verify_participant(team_id: str, data: AttendanceVerification) -> dict[str, 
                     "at": verified_at,
                 })
             participant["missing_incident_id"] = incident["id"]
+        else:
+            # A later volunteer-confirmed arrival resolves the active missing incident.
+            rows = db.execute("SELECT id,data FROM event_incidents").fetchall()
+            for incident_row in rows:
+                candidate = json.loads(incident_row["data"])
+                if (
+                    candidate.get("team_id") == team_id
+                    and candidate.get("participant_id") == data.participant_id
+                    and candidate.get("kind") == "missing_participant"
+                    and candidate.get("status") not in {"arrived", "resolved", "closed"}
+                ):
+                    resolved_at = _now()
+                    candidate["status"] = "resolved"
+                    candidate["updated_at"] = resolved_at
+                    candidate.setdefault("timeline", []).append({
+                        "event": "participant_verified_present",
+                        "participant_id": data.participant_id,
+                        "verified_by": data.verifier.strip(),
+                        "at": resolved_at,
+                    })
+                    event_intelligence._write_json(
+                        db, "event_incidents", candidate["id"], candidate
+                    )
+                    incident = candidate
+                    team.setdefault("attendance_history", []).append({
+                        "event": "missing_participant_incident_resolved",
+                        "participant_id": data.participant_id,
+                        "incident_id": candidate["id"],
+                        "at": resolved_at,
+                    })
+                    break
 
         team["attendance_status"] = _attendance_status(team)
         db.execute(

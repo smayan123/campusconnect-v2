@@ -51,7 +51,7 @@ type RoomDispatch = {
   team_name: string
   presentation_at?: string
   message: string
-  status: 'pending' | 'acknowledged' | 'unreachable'
+  status: 'pending' | 'acknowledged' | 'unreachable' | 'cancelled'
   acknowledged_by?: string
   acknowledged_at?: string
   notification_attempts?: Array<{ attempt: number; recipient_type: string; recipient_name: string; outcome: string; at: string }>
@@ -62,7 +62,7 @@ type RoomChange = {
   old_room: string
   new_room: string
   reason: string
-  status: 'in_progress' | 'completed'
+  status: 'in_progress' | 'completed' | 'cancelled'
   total_teams: number
   acknowledged: number
   dispatches: RoomDispatch[]
@@ -304,6 +304,23 @@ function EventOperations({ csrfToken }: {
       setNotice('Room change saved. Destination room is reserved until the team notification is acknowledged.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create room change')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function cancelRoomChange(change: RoomChange) {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await eventRequest(`/api/event/room-changes/${encodeURIComponent(change.id)}/cancel`, {
+        method: 'POST',
+      })
+      await refresh()
+      setNotice(`Room change ${change.id} cancelled. Its reserved destination room has been released.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not cancel room change')
     } finally {
       setSaving(false)
     }
@@ -553,11 +570,20 @@ function EventOperations({ csrfToken }: {
                   <p className="font-semibold text-cyan-300">{change.old_room} → {change.new_room}</p>
                   <p className="text-xs text-slate-500">{change.reason} · {change.total_teams} affected teams</p>
                 </div>
-                <span className={change.status === 'completed'
-                  ? 'rounded-full bg-emerald-500/10 px-3 py-1 text-xs text-emerald-300'
-                  : 'rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-300'}>
-                  {change.status} · {change.acknowledged}/{change.total_teams}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className={change.status === 'completed'
+                    ? 'rounded-full bg-emerald-500/10 px-3 py-1 text-xs text-emerald-300'
+                    : change.status === 'cancelled'
+                      ? 'rounded-full bg-slate-700 px-3 py-1 text-xs text-slate-300'
+                      : 'rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-300'}>
+                    {change.status} · {change.acknowledged}/{change.total_teams}
+                  </span>
+                  {change.status === 'in_progress' && (
+                    <button type="button" className="rounded-lg border border-rose-500/40 px-3 py-2 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-50" onClick={() => void cancelRoomChange(change)} disabled={saving}>
+                      Cancel and release room
+                    </button>
+                  )}
+                </div>
               </div>
               {change.total_teams === 0 ? (
                 <p className="mt-3 text-sm text-slate-400">No teams matched the selected room and team filters.</p>
@@ -578,6 +604,8 @@ function EventOperations({ csrfToken }: {
                           <span className="text-xs text-emerald-300">Acknowledged by {dispatch.acknowledged_by || 'team'}</span>
                         ) : dispatch.status === 'unreachable' ? (
                           <span className="text-xs text-amber-300">No response · follow-up needed</span>
+                        ) : dispatch.status === 'cancelled' ? (
+                          <span className="text-xs text-slate-400">Cancelled</span>
                         ) : (
                           <>
                             <button type="button" className={buttonClass} onClick={() => void attemptRoomNotification(change, dispatch, 'no_answer')} disabled={saving}>

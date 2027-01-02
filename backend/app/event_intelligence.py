@@ -403,29 +403,47 @@ def list_incidents(
 
 @router.post("/api/event/incidents")
 def create_incident(data: IncidentCreate) -> dict[str, Any]:
-    team = get_row("event_teams", data.team_id)
-    if not team:
-        raise HTTPException(404, "Team not found")
-    participant = next(
-        (p for p in team.get("participants", []) if p.get("id") == data.participant_id),
-        None,
-    )
-    if data.participant_id and participant is None:
-        raise HTTPException(404, "Participant not found in selected team")
-    if data.kind == "missing_participant" and participant is None:
-        raise HTTPException(422, "Select the specific participant before creating a missing-participant incident")
-    created = now()
-    incident = {
-        "id": "INC-" + uuid.uuid4().hex[:10].upper(),
-        **data.model_dump(),
-        "team_name": team["name"],
-        "participant_name": participant["name"] if participant else None,
-        "status": "open",
-        "created_at": created,
-        "updated_at": created,
-        "timeline": [{"event": "incident_created", "at": created}],
-    }
-    put("event_incidents", incident["id"], incident)
+    with connect() as db:
+        # Serialize duplicate detection and creation across organizer requests.
+        db.execute("BEGIN IMMEDIATE")
+        team = _read_json(db, "event_teams", data.team_id)
+        if not team:
+            raise HTTPException(404, "Team not found")
+        participant = next(
+            (p for p in team.get("participants", []) if p.get("id") == data.participant_id),
+            None,
+        )
+        if data.participant_id and participant is None:
+            raise HTTPException(404, "Participant not found in selected team")
+        if data.kind == "missing_participant" and participant is None:
+            raise HTTPException(422, "Select the specific participant before creating a missing-participant incident")
+
+        if data.kind == "missing_participant":
+            rows = db.execute("SELECT data FROM event_incidents").fetchall()
+            for row in rows:
+                existing = json.loads(row["data"])
+                if (
+                    existing.get("team_id") == data.team_id
+                    and existing.get("participant_id") == data.participant_id
+                    and existing.get("kind") == "missing_participant"
+                    and existing.get("status") not in {"arrived", "resolved", "closed"}
+                ):
+                    existing["duplicate_reused"] = True
+                    return existing
+
+        created = now()
+        incident = {
+            "id": "INC-" + uuid.uuid4().hex[:10].upper(),
+            **data.model_dump(),
+            "team_name": team["name"],
+            "participant_name": participant["name"] if participant else None,
+            "status": "open",
+            "created_at": created,
+            "updated_at": created,
+            "source": "organizer_manual",
+            "timeline": [{"event": "incident_created", "at": created}],
+        }
+        _write_json(db, "event_incidents", incident["id"], incident)
     return incident
 
 
@@ -944,6 +962,52 @@ def acknowledge_room_change(
                 })
             _write_json(db, "event_room_changes", change_id, change)
 
+    return change
+
+
+@router.post("/api/event/room-changes/{change_id}/cancel")
+def cancel_room_change(change_id: str) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        change = _read_json(db, "event_room_changes", change_id)
+        if not change:
+            raise HTTPException(404, "Room change not found")
+        if change.get("status") == "completed":
+            raise HTTPException(409, "A completed room change cannot be cancelled")
+        if change.get("status") == "cancelled":
+            return change
+        if any(item.get("status") == "acknowledged" for item in change.get("dispatches", [])):
+            raise HTTPException(409, "A room change with an acknowledged move cannot be cancelled")
+
+        if change.get("room_inventory_enabled"):
+            destination_row = db.execute(
+                "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                (change["new_room"],),
+            ).fetchone()
+            if destination_row is not None:
+                destination = json.loads(destination_row["data"])
+                if destination.get("pending_change_id") == change_id:
+                    destination.update({"status": "available", "team_id": None})
+                    destination.pop("pending_change_id", None)
+                    destination.pop("pending_team_id", None)
+                    db.execute(
+                        "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                        (json.dumps(destination), change["new_room"]),
+                    )
+
+        cancelled_at = now()
+        for item in change.get("dispatches", []):
+            if item.get("status") not in {"acknowledged", "unreachable"}:
+                item["status"] = "cancelled"
+                item["cancelled_at"] = cancelled_at
+                item.pop("next_attempt_at", None)
+        change["status"] = "cancelled"
+        change["cancelled_at"] = cancelled_at
+        change.setdefault("timeline", []).append({
+            "event": "room_change_cancelled",
+            "at": cancelled_at,
+        })
+        _write_json(db, "event_room_changes", change_id, change)
     return change
 
 

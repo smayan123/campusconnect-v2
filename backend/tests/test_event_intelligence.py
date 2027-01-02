@@ -862,7 +862,8 @@ def test_event_intelligence_lists_are_paginated_and_keep_array_responses(
         incident = event.create_incident(event.IncidentCreate(
             team_id="TEAM-12",
             participant_id="P12-B",
-            description=f"Participant missing at check-in {index}",
+            kind="pagination_test",
+            description=f"Pagination fixture {index}",
             priority=1,
         ))
         event.dispatch_incident(incident["id"])
@@ -887,3 +888,52 @@ def test_event_intelligence_lists_are_paginated_and_keep_array_responses(
             assert response.headers["X-Total-Count"] in {"2", "3"}
             assert response.headers["X-Limit"] == "1"
             assert response.headers["X-Offset"] == "1"
+
+
+def test_manual_missing_incident_creation_reuses_active_incident(isolated_database):
+    event.seed_demo()
+    payload = event.IncidentCreate(
+        team_id="TEAM-12",
+        participant_id="P12-B",
+        kind="missing_participant",
+        description="Participant not at check-in",
+    )
+    first = event.create_incident(payload)
+    second = event.create_incident(payload)
+
+    assert first["id"] == second["id"]
+    assert second["duplicate_reused"] is True
+    linked = [
+        item for item in event.all_rows("event_incidents")
+        if item.get("team_id") == "TEAM-12"
+        and item.get("participant_id") == "P12-B"
+        and item.get("status") not in {"arrived", "resolved", "closed"}
+    ]
+    assert len(linked) == 1
+
+
+def test_room_change_can_be_cancelled_and_releases_its_reservation(isolated_database):
+    from app import event_setup
+
+    event_setup.seed_foundation()
+    change = event.create_room_change(event.RoomChangeCreate(
+        old_room="101",
+        new_room="216",
+        affected_team_ids=["TEAM-01"],
+    ))
+    assert change["status"] == "in_progress"
+
+    cancelled = event.cancel_room_change(change["id"])
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["dispatches"][0]["status"] == "cancelled"
+
+    rooms = {
+        room["room_number"]: room
+        for room in event_setup._read_all("event_setup_rooms", "room_number")
+    }
+    assert rooms["216"]["status"] == "available"
+    assert rooms["216"].get("pending_change_id") is None
+    assert event.get_row("event_teams", "TEAM-01")["room"] == "101"
+
+    again = event.cancel_room_change(change["id"])
+    assert again["status"] == "cancelled"
