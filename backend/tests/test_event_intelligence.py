@@ -862,7 +862,8 @@ def test_event_intelligence_lists_are_paginated_and_keep_array_responses(
         incident = event.create_incident(event.IncidentCreate(
             team_id="TEAM-12",
             participant_id="P12-B",
-            description=f"Participant missing at check-in {index}",
+            kind="pagination_test",
+            description=f"Pagination fixture {index}",
             priority=1,
         ))
         event.dispatch_incident(incident["id"])
