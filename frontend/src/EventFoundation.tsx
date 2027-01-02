@@ -123,16 +123,19 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Could not generate judge check-in link')
       const url = `${window.location.origin}/judge-check-in/${data.token}`
+      let retainedForReload = true
       try {
         window.sessionStorage.setItem(
           `campusconnect.judge-checkin.${judge.id}`,
           JSON.stringify({ url, createdAt: data.created_at }),
         )
       } catch {
-        setNotice('Link generated, but this browser could not retain it after reload. Copy and share it now.')
+        retainedForReload = false
       }
       setJudgeLinks(previous => ({ ...previous, [judge.id]: url }))
-      setNotice(`A private check-in link was generated for ${judge.name}. Any previous link for this judge is now invalid.`)
+      setNotice(retainedForReload
+        ? `A private check-in link was generated for ${judge.name}. Any previous link for this judge is now invalid.`
+        : 'Link generated, but this browser could not retain it after reload. Copy and share it now.')
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate judge check-in link')
