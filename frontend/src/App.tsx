@@ -408,8 +408,13 @@ function App() {
 
   async function handleExecuteAction(action: DashboardAction) {
     const isHelpIncident = action.type === 'help_incident'
+    const isCallAction = ['help_incident', 'participant_call', 'team_lead_followup'].includes(action.type)
     const toNumber = (actionPhoneNumbers[action.id] || '').trim()
     const participant = (actionParticipantNames[action.id] || '').trim()
+
+    if (isCallAction && callModeSettings?.mode === 'live' && !window.confirm(
+      'Place a REAL phone call through Twilio to the selected recipient? Make sure the recipient has agreed to receive this call.'
+    )) return
 
     if (isHelpIncident && !toNumber) {
       setActionExecutionError(`Enter a phone number for ${action.id} before starting the mock call.`)
@@ -429,9 +434,9 @@ function App() {
         ? {
             to_number: toNumber,
             participant_name: participant || 'CampusConnect Participant',
-            confirm_real_call: false,
+            confirm_real_call: isCallAction && callModeSettings?.mode === 'live',
           }
-        : { confirm_real_call: false }
+        : { confirm_real_call: isCallAction && callModeSettings?.mode === 'live' }
 
       const response = await apiFetch(
         `/api/actions/${encodeURIComponent(action.id)}/execute`,
