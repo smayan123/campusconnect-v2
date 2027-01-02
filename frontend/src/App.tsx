@@ -9,6 +9,7 @@ import Hospitality from './Hospitality'
 import OverviewMilestones from './OverviewMilestones'
 import Notifications from './Notifications'
 import WorkflowGuide from './WorkflowGuide'
+import Datasets from './Datasets'
 import {
   apiFetch,
   getCalls,
@@ -37,6 +38,7 @@ type Page =
   | 'Action Queue'
   | 'Workflow'
   | 'Call Configuration'
+  | 'Datasets'
 
 type DetailedCall = CallRecord & {
   phoneNumber?: string
@@ -102,6 +104,7 @@ const navigation: Page[] = [
   'Action Queue',
   'Workflow',
   'Call Configuration',
+  'Datasets',
 ]
 
 const roomStages: RoomChange['status'][] = [
