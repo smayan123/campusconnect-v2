@@ -942,6 +942,67 @@ def list_event_notifications(
     return [json.loads(row["data"]) for row in rows]
 
 
+@router.post("/judges/reminders/queue")
+def queue_judge_reminders() -> dict[str, Any]:
+    """Queue deduplicated in-app reminders for judges not yet verified present.
+
+    The 20-minute bucket prevents duplicate reminders from repeated requests.
+    This creates in-app records only; it never sends SMS or places calls.
+    """
+    now_value = datetime.now(timezone.utc)
+    bucket = int(now_value.timestamp() // 1200)
+    timestamp = now_value.isoformat()
+    queued: list[dict[str, Any]] = []
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        judges = [json.loads(row["data"]) for row in db.execute(
+            "SELECT data FROM event_setup_judges ORDER BY judge_id"
+        ).fetchall()]
+        for judge in judges:
+            if judge.get("check_in_status", "unchecked") == "present":
+                continue
+            judge_id = judge.get("id") or judge.get("judge_id")
+            if not judge_id:
+                continue
+            dedupe_key = f"judge-reminder:{judge_id}:{bucket}"
+            existing = db.execute(
+                "SELECT notification_id FROM event_notifications WHERE dedupe_key=?",
+                (dedupe_key,),
+            ).fetchone()
+            if existing is not None:
+                continue
+            notification = {
+                "id": "NTF-" + uuid.uuid4().hex[:10].upper(),
+                "dedupe_key": dedupe_key,
+                "kind": "judge_reminder",
+                "title": "Judge check-in reminder",
+                "message": f"Reminder queued for {judge.get('name', judge_id)}: please complete check-in and wait for volunteer verification.",
+                "entity_id": judge_id,
+                "entity_type": "judge",
+                "team_name": f"Judge · {judge.get('name', judge_id)}",
+                "status": "open",
+                "severity": "info",
+                "created_at": timestamp,
+                "updated_at": timestamp,
+                "timeline": [{"event": "judge_reminder_queued", "at": timestamp}],
+                "delivery": "in_app_simulation_only",
+                "interval_minutes": 20,
+            }
+            db.execute(
+                "INSERT INTO event_notifications(notification_id,dedupe_key,data) VALUES(?,?,?)",
+                (notification["id"], dedupe_key, json.dumps(notification)),
+            )
+            queued.append(notification)
+    return {
+        "success": True,
+        "queued": len(queued),
+        "skipped_already_verified": sum(j.get("check_in_status") == "present" for j in judges),
+        "interval_minutes": 20,
+        "delivery": "in_app_simulation_only",
+        "notifications": queued,
+    }
+
+
 @router.post("/notifications/{notification_id}/acknowledge")
 def acknowledge_event_notification(notification_id: str) -> dict[str, Any]:
     with connect() as db:
