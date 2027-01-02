@@ -80,6 +80,17 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
     }
   }
 
+  async function queueJudgeReminders() {
+    setSaving(true); setError(''); setNotice('')
+    try {
+      const response = await apiFetch('/api/event/setup/judges/reminders/queue', { method: 'POST' }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not queue judge reminders')
+      setNotice(`Queued ${data.queued} in-app judge reminder(s). Already verified present: ${data.skipped_already_verified}. Duplicate reminders within the same 20-minute window are prevented.`)
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not queue judge reminders') }
+    finally { setSaving(false) }
+  }
+
   async function saveContact(contact: OrganizerContact) {
     const draft = contactDrafts[contact.id] || contact
     setSaving(true); setError(''); setNotice('')
@@ -242,7 +253,7 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
           </div>
         </div>
         <div className={panel}>
-          <h3 className="mb-2 font-semibold">Judge directory</h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Judge directory</h3><button type="button" className={button} onClick={() => void queueJudgeReminders()} disabled={saving}>Queue 20-minute reminders</button></div>
           <p className="mb-3 text-xs text-slate-500">Demo roster uses public CEO names as sample personas. A spare room is assigned automatically only after a volunteer verifies a judge as present.</p>
           <label className="mb-3 block text-sm text-slate-300">Volunteer name
             <input value={volunteerName} onChange={event => setVolunteerName(event.target.value)} placeholder="Name of volunteer verifying check-in" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" />
@@ -299,7 +310,7 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
         </div>
         {!loading && contacts.length === 0 && <p className="text-sm text-slate-500">No organizer contacts yet. Seed the event foundation to create directory slots.</p>}
       </div>
-      <p className="text-xs text-slate-500">CEO names are sample demo personas, not confirmed event attendees. All 200 participants start as unchecked. Judge rooms are assigned from the spare-room pool after verified check-in. No real phone calls or messages are sent.</p>
+      <p className="text-xs text-slate-500">CEO names are sample demo personas, not confirmed event attendees. All 200 participants start as unchecked. Judge rooms are assigned from the spare-room pool after verified check-in. Reminder batches create deduplicated in-app records only; no SMS or calls are sent.</p>
     </section>
   )
 }
