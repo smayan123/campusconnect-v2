@@ -28,17 +28,9 @@ const formatterCache = new Map<string, Intl.DateTimeFormat>()
 function effectiveTimeZone(timeZone: string | null | undefined): string {
   const requested = timeZone?.trim() || DEFAULT_EVENT_TIME_ZONE
   try {
-    if (!formatterCache.has(requested)) {
-      formatterCache.set(requested, new Intl.DateTimeFormat('en-GB', { timeZone: requested }))
-    }
+    new Intl.DateTimeFormat('en-GB', { timeZone: requested })
     return requested
   } catch {
-    if (!formatterCache.has(DEFAULT_EVENT_TIME_ZONE)) {
-      formatterCache.set(
-        DEFAULT_EVENT_TIME_ZONE,
-        new Intl.DateTimeFormat('en-GB', { timeZone: DEFAULT_EVENT_TIME_ZONE }),
-      )
-    }
     return DEFAULT_EVENT_TIME_ZONE
   }
 }
