@@ -929,7 +929,8 @@ function App() {
           </section>
         )}
         {activePage === 'Notifications' && <Notifications csrfToken={csrfToken} />}
-        {activePage === 'Event Intelligence' && <><EventFoundation csrfToken={csrfToken} /><TeamCheckIn csrfToken={csrfToken} /><Hospitality csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
+        {activePage === 'Datasets' && <><Datasets csrfToken={csrfToken} /><EventFoundation csrfToken={csrfToken} /></>}
+        {activePage === 'Event Intelligence' && <><TeamCheckIn csrfToken={csrfToken} /><Hospitality csrfToken={csrfToken} /><EventOperations csrfToken={csrfToken} /></>}
 
         {/* INCIDENTS */}
         {activePage === 'Incidents' && (
