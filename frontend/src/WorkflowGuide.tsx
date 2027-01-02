@@ -19,7 +19,7 @@ const useCases = [
 ['Judge needs refreshments','Hospitality','Review the request, coordinate with the hospitality volunteer and update its status.']
 ]
 const pages: [Page,string][] = [
-['Overview','Event snapshot, milestones and operational attention.'],['Event Intelligence','Team check-in, hospitality and event operations.''],['Incidents','Track participant issues and status.'],['Approvals','Make organizer decisions on pending actions.'],['Action Queue','Inspect, approve and separately execute actions.'],['Live calls','Review outbound call records.'],['Room changes','Track room-change requests and notifications.'],['Notifications','Review event notification activity.'],['Call Configuration','Select mock mode; live mode is server-gated.'],['Datasets','Browse participants, judges, volunteers, rooms and organizer contacts.'],['Hospitality','Manage judge refreshments and participant food requests.']
+['Overview','Event snapshot, milestones and operational attention.'],['Event Intelligence','Team check-in and event operations.'],['Incidents','Track participant issues and status.'],['Approvals','Make organizer decisions on pending actions.'],['Action Queue','Inspect, approve and separately execute actions.'],['Live calls','Review outbound call records.'],['Room changes','Track room-change requests and notifications.'],['Notifications','Review event notification activity.'],['Call Configuration','Select mock mode; live mode is server-gated.'],['Datasets','Browse participants, judges, volunteers, rooms and organizer contacts.'],['Hospitality','Manage judge refreshments and participant food requests.']
 ]
 export default function WorkflowGuide({onNavigate}:{onNavigate:(page:Page)=>void}) {
  const [open,setOpen]=useState(0)
