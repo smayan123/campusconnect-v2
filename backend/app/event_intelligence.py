@@ -8,18 +8,22 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-router = APIRouter(tags=["event intelligence"])
+from app.auth import require_authenticated_session
+
+router = APIRouter(
+    tags=["event intelligence"],
+    dependencies=[Depends(require_authenticated_session)],
+)
 DB_PATH = Path(os.getenv(
     "CAMPUSCONNECT_DB_PATH",
     str(Path(__file__).resolve().parent / "campusconnect.db"),
@@ -204,28 +208,9 @@ class AcknowledgeRequest(BaseModel):
     acknowledged_by: str = Field(default="team lead", min_length=1)
 
 
-def _require_organizer_token(token: str | None) -> str:
-    expected = os.getenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "").strip()
-    if not expected:
-        raise HTTPException(
-            status_code=503,
-            detail="Event Intelligence API is disabled until CAMPUSCONNECT_ORGANIZER_TOKEN is configured.",
-        )
-    if not token or not secrets.compare_digest(token, expected):
-        raise HTTPException(status_code=401, detail="A valid organizer token is required.")
-    return "organizer"
-
-
-def _require_event_organizer(
-    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
-) -> str:
-    """Protect every Event Intelligence route, including reads containing contact data."""
-    return _require_organizer_token(x_organizer_token)
-
-
-# FastAPI applies router dependencies to every route when the router is included
-# by the application. Direct service-level calls in unit tests remain unaffected.
-router.dependencies.append(Depends(_require_event_organizer))
+class RoomNotificationAttempt(BaseModel):
+    outcome: Literal["no_answer", "acknowledged"]
+    force: bool = False
 
 
 def parse_eta_minutes(text: str | None) -> int | None:
@@ -421,15 +406,20 @@ def create_incident(data: IncidentCreate) -> dict[str, Any]:
     team = get_row("event_teams", data.team_id)
     if not team:
         raise HTTPException(404, "Team not found")
-    if data.participant_id and not any(
-        p.get("id") == data.participant_id for p in team.get("participants", [])
-    ):
+    participant = next(
+        (p for p in team.get("participants", []) if p.get("id") == data.participant_id),
+        None,
+    )
+    if data.participant_id and participant is None:
         raise HTTPException(404, "Participant not found in selected team")
+    if data.kind == "missing_participant" and participant is None:
+        raise HTTPException(422, "Select the specific participant before creating a missing-participant incident")
     created = now()
     incident = {
         "id": "INC-" + uuid.uuid4().hex[:10].upper(),
         **data.model_dump(),
         "team_name": team["name"],
+        "participant_name": participant["name"] if participant else None,
         "status": "open",
         "created_at": created,
         "updated_at": created,
@@ -578,8 +568,78 @@ def record_dispatch_response(dispatch_id: str, data: DispatchResponse) -> dict[s
         })
         _write_json(db, "event_dispatches", dispatch_id, dispatch)
 
+        if dispatch.get("call_sid"):
+            call_row = db.execute(
+                "SELECT data FROM calls WHERE call_id=?", (dispatch["call_sid"],)
+            ).fetchone()
+            if call_row:
+                call_record = json.loads(call_row["data"])
+                if data.arrived:
+                    call_record["status"] = "Connected"
+                    call_record["voice_intent"] = "arrived"
+                elif eta is not None:
+                    call_record["status"] = "Waiting"
+                    call_record["voice_intent"] = "late_arrival"
+                    call_record["eta_minutes"] = eta
+                    call_record["eta_label"] = f"{eta} min"
+                elif data.needs_help:
+                    call_record["status"] = "Waiting"
+                    call_record["voice_intent"] = "help_request"
+                call_record["last_voice_message"] = data.message
+                call_record["updatedAt"] = now()
+                db.execute(
+                    "UPDATE calls SET data=? WHERE call_id=?",
+                    (json.dumps(call_record), dispatch["call_sid"]),
+                )
+
         incident = _read_json(db, "event_incidents", dispatch["incident_id"])
         if incident:
+            if data.needs_help:
+                team = _read_json(db, "event_teams", dispatch["team_id"])
+                participant = next(
+                    (person for person in (team or {}).get("participants", [])
+                     if person.get("id") == dispatch.get("participant_id")),
+                    None,
+                )
+                action_id = dispatch.get("participant_call_action_id")
+                participant_call = _read_json(db, "actions", action_id) if action_id else None
+                if not participant_call and participant:
+                    created = now()
+                    participant_call = {
+                        "id": "ACTION-" + uuid.uuid4().hex[:12].upper(),
+                        "type": "participant_call",
+                        "team_id": dispatch["team_id"],
+                        "team": team["name"],
+                        "team_name": team["name"],
+                        "participant_id": dispatch.get("participant_id"),
+                        "participant_name": participant["name"],
+                        "to_number": participant.get("phone"),
+                        "incident_id": incident["id"],
+                        "dispatch_id": dispatch["id"],
+                        "description": f"Call {participant['name']} from {team['name']} after requesting help.",
+                        "original_message": data.message,
+                        "status": "Pending",
+                        "created_at": created,
+                        "updated_at": created,
+                        "status_history": [{"status": "Pending", "timestamp": created}],
+                        "execution": None,
+                        "execution_history": [],
+                    }
+                    _write_json(db, "actions", participant_call["id"], participant_call)
+                    dispatch["participant_call_action_id"] = participant_call["id"]
+                    dispatch.setdefault("timeline", []).append({
+                        "event": "participant_call_approval_requested",
+                        "action_id": participant_call["id"],
+                        "at": now(),
+                    })
+                    dispatch["updated_at"] = now()
+                    _write_json(db, "event_dispatches", dispatch_id, dispatch)
+                    incident.setdefault("timeline", []).append({
+                        "event": "participant_call_approval_requested",
+                        "dispatch_id": dispatch_id,
+                        "action_id": participant_call["id"],
+                        "at": now(),
+                    })
             rows = db.execute(
                 "SELECT data FROM event_dispatches WHERE incident_id=?",
                 (incident["id"],),
@@ -628,6 +688,9 @@ def create_lead_followup(dispatch_id: str) -> dict[str, Any]:
                 "team_id": team["id"],
                 "team": team["name"],
                 "team_name": team["name"],
+                "incident_id": dispatch["incident_id"],
+                "participant_id": dispatch.get("participant_id"),
+                "participant_name": dispatch.get("participant_name"),
                 "dispatch_id": dispatch_id,
                 "description": (
                     f"Follow up with {team['lead_name']} about "
@@ -651,6 +714,16 @@ def create_lead_followup(dispatch_id: str) -> dict[str, Any]:
             })
             dispatch["updated_at"] = now()
             _write_json(db, "event_dispatches", dispatch_id, dispatch)
+            incident = _read_json(db, "event_incidents", dispatch["incident_id"])
+            if incident:
+                incident.setdefault("timeline", []).append({
+                    "event": "team_lead_followup_approval_requested",
+                    "dispatch_id": dispatch_id,
+                    "action_id": followup["id"],
+                    "at": now(),
+                })
+                incident["updated_at"] = now()
+                _write_json(db, "event_incidents", incident["id"], incident)
 
     return {
         "success": True,
@@ -666,8 +739,6 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
     if data.old_room.casefold() == data.new_room.casefold():
         raise HTTPException(422, "new_room must differ from old_room")
 
-    # None means every team assigned to old_room; [] explicitly means no teams.
-    # The room change is one incident with one pending notification per team.
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         teams = [
@@ -677,19 +748,60 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
         selected = None if data.affected_team_ids is None else set(data.affected_team_ids)
         affected = [
             team for team in teams
-            if team.get("room", "").strip().casefold() == data.old_room.casefold()
+            if str(team.get("room") or "").strip().casefold() == data.old_room.casefold()
             and (selected is None or team["id"] in selected)
         ]
-        # Ignore unknown IDs rather than creating notifications for non-existent teams.
-        if selected is not None:
-            affected = [team for team in affected if team["id"] in selected]
-        affected.sort(key=lambda team: (
-            team.get("presentation_at") or "9999-12-31T23:59:59+00:00",
-            team.get("id", ""),
-        ))
+        if selected is not None and len(affected) != len(selected):
+            raise HTTPException(422, "Every selected team must currently be assigned to the old room")
+        affected.sort(key=lambda team: team.get("id", ""))
 
-        dispatches = [
-            {
+        if len(affected) > 1:
+            raise HTTPException(422, "Move one team per room change so room assignments remain exclusive")
+
+        room_inventory_enabled = False
+        try:
+            room_rows = db.execute(
+                "SELECT room_number,data FROM event_setup_rooms"
+            ).fetchall()
+            room_inventory_enabled = bool(room_rows)
+        except sqlite3.OperationalError:
+            room_rows = []
+
+        if not affected and room_inventory_enabled:
+            raise HTTPException(404, "No team is currently assigned to the old room")
+        team = affected[0] if affected else None
+        destination_row = None
+        destination = None
+
+        if room_inventory_enabled and team:
+            destination_row = next(
+                (row for row in room_rows if str(row["room_number"]).casefold() == data.new_room.casefold()),
+                None,
+            )
+            if destination_row is None:
+                raise HTTPException(404, "Destination room is not in the event room inventory")
+            destination = json.loads(destination_row["data"])
+            if destination.get("status") != "available" or destination.get("team_id"):
+                raise HTTPException(409, "Destination room is already assigned or reserved")
+
+            pending_rows = db.execute(
+                "SELECT data FROM event_room_changes"
+            ).fetchall()
+            for pending_row in pending_rows:
+                pending = json.loads(pending_row["data"])
+                if pending.get("status") != "in_progress":
+                    continue
+                pending_team_ids = {item.get("team_id") for item in pending.get("dispatches", [])}
+                if data.new_room.casefold() == str(pending.get("new_room", "")).casefold():
+                    raise HTTPException(409, "Destination room is reserved by another pending room change")
+                if team["id"] in pending_team_ids:
+                    raise HTTPException(409, "This team already has a pending room change")
+
+        created = now()
+        change_id = "ROOM-" + uuid.uuid4().hex[:10].upper()
+        dispatches = []
+        if team:
+            dispatches.append({
                 "id": "RND-" + uuid.uuid4().hex[:10].upper(),
                 "team_id": team["id"],
                 "team_name": team["name"],
@@ -699,22 +811,31 @@ def create_room_change(data: RoomChangeCreate) -> dict[str, Any]:
                     f"{data.old_room} to {data.new_room}."
                 ),
                 "status": "pending",
-                "created_at": now(),
-            }
-            for team in affected
-        ]
+                "notification_attempts": [],
+                "created_at": created,
+            })
         change = {
-            "id": "ROOM-" + uuid.uuid4().hex[:10].upper(),
+            "id": change_id,
             "old_room": data.old_room,
             "new_room": data.new_room,
             "reason": data.reason,
             "status": "in_progress" if dispatches else "completed",
-            "created_at": now(),
+            "created_at": created,
             "total_teams": len(dispatches),
             "acknowledged": 0,
+            "room_inventory_enabled": room_inventory_enabled,
             "dispatches": dispatches,
+            "timeline": [{"event": "room_change_created", "at": created}],
         }
-        _write_json(db, "event_room_changes", change["id"], change)
+        if room_inventory_enabled and team and destination is not None and destination_row is not None:
+            destination["status"] = "reserved"
+            destination["pending_change_id"] = change_id
+            destination["pending_team_id"] = team["id"]
+            db.execute(
+                "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                (json.dumps(destination), destination_row["room_number"]),
+            )
+        _write_json(db, "event_room_changes", change_id, change)
     return change
 
 
@@ -734,9 +855,8 @@ def acknowledge_room_change(
     change_id: str,
     dispatch_id: str,
     data: AcknowledgeRequest,
-    x_organizer_token: str | None = Header(default=None, alias="X-Organizer-Token"),
 ) -> dict[str, Any]:
-    actor = _require_organizer_token(x_organizer_token)
+    actor = "organizer"
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         change = _read_json(db, "event_room_changes", change_id)
@@ -749,34 +869,260 @@ def acknowledge_room_change(
         if not item:
             raise HTTPException(404, "Team notification not found")
 
-        was_completed = change.get("status") == "completed"
         if item["status"] != "acknowledged":
+            # Acknowledge and apply the room move in the same transaction.
+            # The old-room and reservation checks prevent stale acknowledgements
+            # from duplicating or overwriting a later assignment.
+            team = _read_json(db, "event_teams", item["team_id"])
+            if not team or str(team.get("room", "")).casefold() != change["old_room"].casefold():
+                raise HTTPException(409, "Team room changed after this notification was created")
+
+            if change.get("room_inventory_enabled"):
+                destination_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["new_room"],),
+                ).fetchone()
+                if destination_row is None:
+                    raise HTTPException(409, "Reserved destination room is no longer available")
+                destination = json.loads(destination_row["data"])
+                if (
+                    destination.get("status") != "reserved"
+                    or destination.get("pending_change_id") != change_id
+                    or destination.get("pending_team_id") != team["id"]
+                ):
+                    raise HTTPException(409, "Destination room reservation is no longer valid")
+
+                old_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["old_room"],),
+                ).fetchone()
+                if old_row is not None:
+                    old_data = json.loads(old_row["data"])
+                    old_data.update({"status": "available", "team_id": None})
+                    old_data.pop("pending_change_id", None)
+                    old_data.pop("pending_team_id", None)
+                    db.execute(
+                        "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                        (json.dumps(old_data), change["old_room"]),
+                    )
+
+                destination.update({"status": "assigned", "team_id": team["id"]})
+                destination.pop("pending_change_id", None)
+                destination.pop("pending_team_id", None)
+                db.execute(
+                    "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                    (json.dumps(destination), change["new_room"]),
+                )
+
+            team["room"] = change["new_room"]
+            team["updated_at"] = now()
+            _write_json(db, "event_teams", team["id"], team)
+
             item["status"] = "acknowledged"
-            # Record the authenticated role, never an identity from the request body.
             item["acknowledged_by"] = actor
             item["acknowledged_at"] = now()
             change["acknowledged"] = sum(
                 entry["status"] == "acknowledged" for entry in change["dispatches"]
             )
-        change["status"] = (
-            "completed"
-            if change["acknowledged"] == change["total_teams"]
-            else "in_progress"
-        )
-        became_completed = not was_completed and change["status"] == "completed"
-        _write_json(db, "event_room_changes", change_id, change)
-
-        # Apply the room move only on the transition to completed. This old-room
-        # check prevents a delayed acknowledgement from overwriting a newer move.
-        if became_completed:
-            for entry in change["dispatches"]:
-                team = _read_json(db, "event_teams", entry["team_id"])
-                if team and team.get("room", "").casefold() == change["old_room"].casefold():
-                    team["room"] = change["new_room"]
-                    team["updated_at"] = now()
-                    _write_json(db, "event_teams", team["id"], team)
+            change["status"] = (
+                "completed"
+                if change["acknowledged"] == change["total_teams"]
+                else "in_progress"
+            )
+            change.setdefault("timeline", []).append({
+                "event": "room_change_acknowledged",
+                "dispatch_id": dispatch_id,
+                "team_id": team["id"],
+                "at": item["acknowledged_at"],
+            })
+            if change["status"] == "completed":
+                change["completed_at"] = item["acknowledged_at"]
+                change["timeline"].append({
+                    "event": "room_change_completed",
+                    "team_id": team["id"],
+                    "at": item["acknowledged_at"],
+                })
+            _write_json(db, "event_room_changes", change_id, change)
 
     return change
+
+
+@router.post("/api/event/room-changes/{change_id}/notify/{dispatch_id}/attempt")
+def attempt_room_notification(
+    change_id: str,
+    dispatch_id: str,
+    data: RoomNotificationAttempt,
+) -> dict[str, Any]:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        change = _read_json(db, "event_room_changes", change_id)
+        if not change:
+            raise HTTPException(404, "Room change not found")
+        item = next(
+            (entry for entry in change["dispatches"] if entry["id"] == dispatch_id),
+            None,
+        )
+        if not item:
+            raise HTTPException(404, "Team notification not found")
+        if item.get("status") in {"acknowledged", "unreachable"}:
+            return {
+                "success": True,
+                "dispatch": item,
+                "change": change,
+                "next_recipient": None,
+                "note": "Notification workflow is already terminal; no additional attempt was recorded.",
+            }
+        next_attempt_at = _parse_timestamp(item.get("next_attempt_at"))
+        current_time = datetime.now(timezone.utc)
+        if not data.force and next_attempt_at is not None and next_attempt_at > current_time:
+            return {
+                "success": True,
+                "dispatch": item,
+                "change": change,
+                "next_recipient": None,
+                "note": "The next simulated notification attempt is not due yet.",
+            }
+
+        team = _read_json(db, "event_teams", item["team_id"])
+        if not team:
+            raise HTTPException(404, "Team not found")
+        participants = team.get("participants", [])
+        lead_name = str(team.get("lead_name") or team["name"])
+        other_members = [
+            person for person in participants
+            if str(person.get("name", "")).strip().casefold() != lead_name.strip().casefold()
+        ]
+        attempts = item.setdefault("notification_attempts", [])
+        attempt_number = len(attempts) + 1
+        if attempt_number <= 2:
+            recipient_type = "team_lead"
+            recipient_name = lead_name
+        else:
+            member_index = attempt_number - 3
+            if member_index >= len(other_members):
+                item["status"] = "unreachable"
+                item["unreachable_at"] = now()
+                change.setdefault("timeline", []).append({
+                    "event": "room_notification_exhausted",
+                    "dispatch_id": dispatch_id,
+                    "at": item["unreachable_at"],
+                })
+                _write_json(db, "event_room_changes", change_id, change)
+                return {
+                    "success": True,
+                    "dispatch": item,
+                    "change": change,
+                    "next_recipient": None,
+                    "note": "No response from the team lead or available team members.",
+                }
+            recipient_type = "team_member"
+            recipient_name = other_members[member_index]["name"]
+
+        attempted_at = now()
+        attempt = {
+            "attempt": attempt_number,
+            "recipient_type": recipient_type,
+            "recipient_name": recipient_name,
+            "outcome": data.outcome,
+            "mode": "simulation",
+            "at": attempted_at,
+        }
+        attempts.append(attempt)
+        item["updated_at"] = attempted_at
+        change.setdefault("timeline", []).append({
+            "event": "room_notification_attempt",
+            "dispatch_id": dispatch_id,
+            **attempt,
+        })
+
+        if data.outcome == "acknowledged":
+            if str(team.get("room", "")).casefold() != change["old_room"].casefold():
+                raise HTTPException(409, "Team room changed after this notification was created")
+            if change.get("room_inventory_enabled"):
+                destination_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["new_room"],),
+                ).fetchone()
+                if destination_row is None:
+                    raise HTTPException(409, "Reserved destination room is no longer available")
+                destination = json.loads(destination_row["data"])
+                if (
+                    destination.get("status") != "reserved"
+                    or destination.get("pending_change_id") != change_id
+                    or destination.get("pending_team_id") != team["id"]
+                ):
+                    raise HTTPException(409, "Destination room reservation is no longer valid")
+                old_row = db.execute(
+                    "SELECT data FROM event_setup_rooms WHERE room_number=?",
+                    (change["old_room"],),
+                ).fetchone()
+                if old_row is not None:
+                    old_data = json.loads(old_row["data"])
+                    old_data.update({"status": "available", "team_id": None})
+                    old_data.pop("pending_change_id", None)
+                    old_data.pop("pending_team_id", None)
+                    db.execute(
+                        "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                        (json.dumps(old_data), change["old_room"]),
+                    )
+                destination.update({"status": "assigned", "team_id": team["id"]})
+                destination.pop("pending_change_id", None)
+                destination.pop("pending_team_id", None)
+                db.execute(
+                    "UPDATE event_setup_rooms SET data=? WHERE room_number=?",
+                    (json.dumps(destination), change["new_room"]),
+                )
+            team["room"] = change["new_room"]
+            team["updated_at"] = attempted_at
+            _write_json(db, "event_teams", team["id"], team)
+            item["status"] = "acknowledged"
+            item["acknowledged_by"] = recipient_name
+            item["acknowledged_at"] = attempted_at
+            item.pop("next_attempt_at", None)
+            change["acknowledged"] = sum(
+                entry["status"] == "acknowledged" for entry in change["dispatches"]
+            )
+            change["status"] = (
+                "completed"
+                if change["acknowledged"] == change["total_teams"]
+                else "in_progress"
+            )
+            if change["status"] == "completed":
+                change["completed_at"] = attempted_at
+                change["timeline"].append({
+                    "event": "room_change_completed",
+                    "team_id": team["id"],
+                    "at": attempted_at,
+                })
+            next_recipient = None
+        else:
+            maximum_attempts = 2 + len(other_members)
+            if attempt_number >= maximum_attempts:
+                item["status"] = "unreachable"
+                item["unreachable_at"] = attempted_at
+                item.pop("next_attempt_at", None)
+                next_recipient = None
+            else:
+                item["status"] = "pending"
+                item["next_attempt_at"] = (
+                    datetime.now(timezone.utc) + timedelta(minutes=15)
+                ).isoformat()
+                next_recipient = (
+                    {"type": "team_lead", "name": lead_name}
+                    if attempt_number == 1
+                    else {"type": "team_member", "name": other_members[0]["name"]}
+                    if attempt_number == 2 and other_members
+                    else {"type": "team_member", "name": other_members[attempt_number - 2]["name"]}
+                )
+        _write_json(db, "event_room_changes", change_id, change)
+
+    return {
+        "success": True,
+        "dispatch": item,
+        "change": change,
+        "next_recipient": next_recipient,
+        "note": "Simulated notification only. No phone call or SMS was sent.",
+    }
 
 
 @router.get("/api/event/summary")
@@ -784,10 +1130,41 @@ def event_summary() -> dict[str, Any]:
     incidents = all_rows("event_incidents")
     dispatches = all_rows("event_dispatches")
     changes = all_rows("event_room_changes")
+    teams = all_rows("event_teams")
+    participants = [
+        participant
+        for team in teams
+        for participant in team.get("participants", [])
+    ]
+    judges: list[dict[str, Any]] = []
+    hospitality: list[dict[str, Any]] = []
+    with connect() as db:
+        try:
+            judges = [
+                json.loads(row["data"])
+                for row in db.execute("SELECT data FROM event_setup_judges").fetchall()
+            ]
+        except sqlite3.OperationalError:
+            pass
+        try:
+            hospitality = [
+                json.loads(row["data"])
+                for row in db.execute("SELECT data FROM event_hospitality_requests").fetchall()
+            ]
+        except sqlite3.OperationalError:
+            pass
     return {
-        "teams": len(all_rows("event_teams")),
+        "teams": len(teams),
+        "participants_present": sum(person.get("status") == "present" for person in participants),
+        "participants_absent": sum(person.get("status") == "absent" for person in participants),
+        "participants_unchecked": sum(person.get("status", "unchecked") == "unchecked" for person in participants),
+        "judges_present": sum(judge.get("check_in_status") == "present" for judge in judges),
+        "judges_absent": sum(judge.get("check_in_status") == "absent" for judge in judges),
+        "judges_unchecked": sum(judge.get("check_in_status", "unchecked") == "unchecked" for judge in judges),
+        "hospitality_pending": sum(item.get("status") == "pending" for item in hospitality),
+        "hospitality_approved": sum(item.get("status") == "approved" for item in hospitality),
         "open_incidents": sum(
-            incident.get("status") not in {"arrived", "resolved"}
+            incident.get("status") not in {"arrived", "resolved", "closed"}
             for incident in incidents
         ),
         "active_dispatches": sum(
@@ -795,6 +1172,7 @@ def event_summary() -> dict[str, Any]:
             for dispatch in dispatches
         ),
         "room_changes": len(changes),
+        "room_changes_pending": sum(change.get("status") == "in_progress" for change in changes),
         "room_notifications_acknowledged": sum(
             change["acknowledged"] for change in changes
         ),

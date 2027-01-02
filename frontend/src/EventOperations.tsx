@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { API_BASE_URL } from './services/api'
+import { apiFetch } from './services/api'
 
 type Participant = {
   id: string
@@ -21,6 +21,8 @@ type Incident = {
   team_name: string
   participant_id?: string | null
   participant_name?: string
+  judge_id?: string
+  judge_name?: string
   kind: string
   description: string
   priority: number
@@ -38,6 +40,8 @@ type Dispatch = {
   attempts: number
   eta_minutes: number | null
   followup_action_id?: string
+  participant_call_action_id?: string
+  call_sid?: string
   timeline: Array<{ event: string; at: string; [key: string]: unknown }>
 }
 
@@ -47,9 +51,10 @@ type RoomDispatch = {
   team_name: string
   presentation_at?: string
   message: string
-  status: 'pending' | 'acknowledged'
+  status: 'pending' | 'acknowledged' | 'unreachable'
   acknowledged_by?: string
   acknowledged_at?: string
+  notification_attempts?: Array<{ attempt: number; recipient_type: string; recipient_name: string; outcome: string; at: string }>
 }
 
 type RoomChange = {
@@ -63,6 +68,8 @@ type RoomChange = {
   dispatches: RoomDispatch[]
 }
 
+type Room = { room_number: string; status: string; team_id: string | null }
+
 type Summary = {
   teams: number
   open_incidents: number
@@ -72,14 +79,18 @@ type Summary = {
   room_notifications_total: number
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+async function request<T>(
+  path: string,
+  csrfToken: string,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await apiFetch(path, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
     },
-  })
+  }, csrfToken)
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
     throw new Error(result.detail || result.message || `Request failed (${response.status})`)
@@ -92,41 +103,33 @@ const buttonClass =
 const fieldClass =
   'mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-sm text-white outline-none focus:border-cyan-400'
 
-function EventOperations({ organizerToken, setOrganizerToken }: {
-  organizerToken: string
-  setOrganizerToken: (value: string) => void
+function EventOperations({ csrfToken }: {
+  csrfToken: string
 }) {
   const [teams, setTeams] = useState<Team[]>([])
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [dispatches, setDispatches] = useState<Dispatch[]>([])
   const [roomChanges, setRoomChanges] = useState<RoomChange[]>([])
+  const [rooms, setRooms] = useState<Room[]>([])
   const [summary, setSummary] = useState<Summary | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  const [teamId, setTeamId] = useState('TEAM-12')
-  const [participantId, setParticipantId] = useState('P12-B')
-  const [description, setDescription] = useState('Participant missing at check-in')
+  const [teamId, setTeamId] = useState('')
+  const [participantId, setParticipantId] = useState('')
+  const [description, setDescription] = useState('Participant verified absent at check-in')
   const [priority, setPriority] = useState(1)
   const [responses, setResponses] = useState<Record<string, string>>({})
 
-  const [oldRoom, setOldRoom] = useState('A-204')
-  const [newRoom, setNewRoom] = useState('C-301')
-  const [roomScope, setRoomScope] = useState<'all' | 'selected' | 'none'>('all')
-  const [selectedRoomTeams, setSelectedRoomTeams] = useState<string[]>([])
+  const [roomTeamId, setRoomTeamId] = useState('')
+  const [newRoom, setNewRoom] = useState('')
 
   const eventRequest = useCallback(
     <T,>(path: string, init?: RequestInit) =>
-      request<T>(path, {
-        ...init,
-        headers: {
-          ...(init?.headers || {}),
-          'X-Organizer-Token': organizerToken.trim(),
-        },
-      }),
-    [organizerToken],
+      request<T>(path, csrfToken, init),
+    [csrfToken],
   )
 
   const selectedTeam = useMemo(
@@ -134,74 +137,56 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
     [teams, teamId],
   )
 
-  const teamsInOldRoom = useMemo(
-    () => teams.filter((team) => team.room.toLowerCase() === oldRoom.trim().toLowerCase()),
-    [teams, oldRoom],
+  const selectedRoomTeam = useMemo(
+    () => teams.find((team) => team.id === roomTeamId),
+    [teams, roomTeamId],
+  )
+
+  const availableRooms = useMemo(
+    () => rooms.filter((room) => room.status === 'available' && room.room_number !== selectedRoomTeam?.room),
+    [rooms, selectedRoomTeam],
   )
 
   const refresh = useCallback(async () => {
-    if (!organizerToken.trim()) return
+    if (!csrfToken) return
     setLoading(true)
     setError('')
     try {
-      const [teamData, incidentData, dispatchData, roomData, summaryData] =
+      const [teamData, incidentData, dispatchData, roomData, summaryData, inventoryData] =
         await Promise.all([
           eventRequest<Team[]>('/api/event/teams'),
           eventRequest<Incident[]>('/api/event/incidents'),
           eventRequest<Dispatch[]>('/api/event/dispatches'),
           eventRequest<RoomChange[]>('/api/event/room-changes'),
           eventRequest<Summary>('/api/event/summary'),
+          eventRequest<Room[]>('/api/event/setup/rooms'),
         ])
       setTeams(teamData)
       setIncidents(incidentData)
       setDispatches(dispatchData)
       setRoomChanges(roomData)
+      setRooms(inventoryData)
       setSummary(summaryData)
-      if (!teamData.some((team) => team.id === teamId) && teamData[0]) {
-        setTeamId(teamData[0].id)
-        const suggested = teamData[0].participants.find((p) => p.status === 'missing')
-          || teamData[0].participants[0]
-        setParticipantId(suggested?.id || '')
+      if (!teamData.some((team) => team.id === roomTeamId)) setRoomTeamId('')
+      if (!teamData.some((team) => team.id === teamId)) {
+        setTeamId(teamData[0]?.id || '')
+        setParticipantId('')
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load event operations')
     } finally {
       setLoading(false)
     }
-  }, [teamId, eventRequest, organizerToken])
+  }, [teamId, roomTeamId, eventRequest, csrfToken])
 
   useEffect(() => {
-    if (!organizerToken.trim()) return
+    if (!csrfToken) return
     void refresh()
     const interval = window.setInterval(() => void refresh(), 8000)
     return () => window.clearInterval(interval)
-  }, [refresh, organizerToken])
+  }, [refresh, csrfToken])
 
-  useEffect(() => {
-    if (!selectedTeam) return
-    if (!selectedTeam.participants.some((participant) => participant.id === participantId)) {
-      const suggested = selectedTeam.participants.find((p) => p.status === 'missing')
-        || selectedTeam.participants[0]
-      setParticipantId(suggested?.id || '')
-    }
-  }, [selectedTeam, participantId])
-
-  async function seedDemo() {
-    setSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      await eventRequest('/api/event/seed-demo', { method: 'POST' })
-      await refresh()
-      setNotice('Synthetic demo teams loaded. No participants have been contacted.')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not seed demo data')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function createIncident(event: FormEvent<HTMLFormElement>) {
+   async function createIncident(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSaving(true)
     setError('')
@@ -217,7 +202,8 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
           priority,
         }),
       })
-      setDescription('Participant missing at check-in')
+      setDescription('Participant verified absent at check-in')
+      setParticipantId('')
       await refresh()
       setNotice('Incident saved. Dispatch it below when ready.')
     } catch (err) {
@@ -307,17 +293,15 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
       await eventRequest('/api/event/room-changes', {
         method: 'POST',
         body: JSON.stringify({
-          old_room: oldRoom.trim(),
-          new_room: newRoom.trim(),
+          old_room: selectedRoomTeam?.room,
+          new_room: newRoom,
+          affected_team_ids: [roomTeamId],
           reason: 'Organizer room update',
-          ...(roomScope === 'all' ? {} : {
-            affected_team_ids: roomScope === 'none' ? [] : selectedRoomTeams.filter(id => teamsInOldRoom.some(team => team.id === id)),
-          }),
         }),
       })
       await refresh()
-      setSelectedRoomTeams([])
-      setNotice('Room change saved. Pending notifications require acknowledgement.')
+      setNewRoom('')
+      setNotice('Room change saved. Destination room is reserved until the team notification is acknowledged.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create room change')
     } finally {
@@ -325,23 +309,36 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
     }
   }
 
-  async function acknowledge(change: RoomChange, dispatch: RoomDispatch) {
+  async function attemptRoomNotification(
+    change: RoomChange,
+    dispatch: RoomDispatch,
+    outcome: 'no_answer' | 'acknowledged',
+  ) {
     setSaving(true)
     setError('')
     setNotice('')
     try {
-      await eventRequest(
-        `/api/event/room-changes/${encodeURIComponent(change.id)}/ack/${encodeURIComponent(dispatch.id)}`,
+      const result = await eventRequest<{
+        dispatch: RoomDispatch
+        next_recipient: { type: string; name: string } | null
+      }>(
+        `/api/event/room-changes/${encodeURIComponent(change.id)}/notify/${encodeURIComponent(dispatch.id)}/attempt`,
         {
           method: 'POST',
-          headers: { 'X-Organizer-Token': organizerToken },
-          body: JSON.stringify({ acknowledged_by: 'Organizer demo acknowledgement' }),
+          body: JSON.stringify({ outcome, force: true }),
         },
       )
       await refresh()
-      setNotice(`${dispatch.team_name} acknowledged the room update.`)
+      if (result.dispatch.status === 'acknowledged') {
+        setNotice(`${dispatch.team_name} acknowledged the room update through the simulated ${result.dispatch.acknowledged_by} contact. No call or SMS was sent.`)
+      } else if (result.dispatch.status === 'unreachable') {
+        setNotice(`No response from ${dispatch.team_name} after the team-lead retry and member attempts. Room move remains pending.`)
+      } else {
+        const latest = result.dispatch.notification_attempts?.slice(-1)[0]
+        setNotice(`Simulated attempt ${latest?.attempt ?? '—'}: no answer from ${latest?.recipient_name ?? 'recipient'}. Next: ${result.next_recipient?.name ?? '—'}.`)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record acknowledgement')
+      setError(err instanceof Error ? err.message : 'Could not record room notification attempt')
     } finally {
       setSaving(false)
     }
@@ -349,36 +346,19 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
 
   return (
     <div className="event-console">
-      <details className="workspace-settings"><summary>Workspace access &amp; demo setup</summary><section className="flex flex-wrap items-center justify-between gap-3 p-5">
-        <div className="min-w-64 flex-1">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900 p-5">
+        <div>
           <h3 className="text-lg font-semibold">Event workspace</h3>
           <p className="mt-1 text-sm text-slate-400">
             Manage check-ins, dispatches and room updates.
           </p>
-          <label className="mt-3 block max-w-xl text-sm text-slate-300">
-            Organizer access token
-            <input
-              type="password"
-              autoComplete="off"
-              value={organizerToken}
-              onChange={(event) => setOrganizerToken(event.target.value)}
-              placeholder="Enter CAMPUSCONNECT_ORGANIZER_TOKEN to unlock event data"
-              className={fieldClass}
-            />
-            <span className="mt-1 block text-xs text-slate-500">
-              Required for all Event Intelligence reads and writes. The token stays in dashboard memory until you refresh or close it.
-            </span>
-          </label>
         </div>
         <div className="flex gap-2">
-          <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving || !organizerToken.trim()}>
+          <button type="button" className={buttonClass} onClick={() => void refresh()} disabled={loading || saving}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button type="button" className={buttonClass} onClick={() => void seedDemo()} disabled={saving || !organizerToken.trim()}>
-            {saving ? 'Working…' : 'Seed synthetic demo'}
-          </button>
-        </div>
-      </section></details>
+         </div>
+      </section>
 
       {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm text-emerald-300">{notice}</p>}
@@ -419,22 +399,23 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         </div>
         {teams.length === 0 ? (
           <p className="rounded-lg border border-slate-800 p-4 text-sm text-slate-400">
-            No demo teams found. Use “Seed synthetic demo” to load the sample event first.
+            No event teams found. Seed or import the event roster in Event Foundation first.
           </p>
         ) : (
           <details className="create-incident"><summary>+ Create incident</summary><form onSubmit={createIncident} className="grid gap-3 md:grid-cols-2">
             <label className="text-sm text-slate-300">
               Team
-              <select className={fieldClass} value={teamId} onChange={(event) => setTeamId(event.target.value)}>
+              <select className={fieldClass} value={teamId} onChange={(event) => { setTeamId(event.target.value); setParticipantId('') }} required>
+                <option value="">Select a team</option>
                 {teams.map((team) => <option key={team.id} value={team.id}>{team.name} · {team.room}</option>)}
               </select>
             </label>
             <label className="text-sm text-slate-300">
               Participant
-              <select className={fieldClass} value={participantId} onChange={(event) => setParticipantId(event.target.value)}>
-                <option value="">Team-level issue</option>
+              <select className={fieldClass} value={participantId} onChange={(event) => setParticipantId(event.target.value)} required>
+                <option value="">Select the participant</option>
                 {(selectedTeam?.participants || []).map((participant) => (
-                  <option key={participant.id} value={participant.id}>{participant.name} · {participant.status || 'unknown'}</option>
+                  <option key={participant.id} value={participant.id}>{participant.name} · {participant.status || 'unchecked'}</option>
                 ))}
               </select>
             </label>
@@ -453,7 +434,7 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
               </select>
             </label>
             <div className="md:col-span-2">
-              <button type="submit" className={buttonClass} disabled={saving || !teamId}>
+              <button type="submit" className={buttonClass} disabled={saving || !teamId || !participantId}>
                 {saving ? 'Saving…' : 'Create incident'}
               </button>
             </div>
@@ -472,15 +453,17 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
                     <p className="font-semibold text-cyan-300">{incident.id} · {incident.team_name}</p>
                     <p className="mt-1 text-sm text-slate-300">{incident.description}</p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Participant: {incident.participant_id || 'Team-level'} · Priority {incident.priority}
+                      {incident.judge_name ? `Judge: ${incident.judge_name}` : `Participant: ${incident.participant_name || incident.participant_id || 'Team-level'}`} · Priority {incident.priority}
                     </p>
                   </div>
                   <span className="rounded-md bg-slate-800 px-3 py-1 text-xs text-cyan-300">{incident.status}</span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <button type="button" className={buttonClass} onClick={() => void dispatchIncident(incident.id)} disabled={saving}>
-                    Queue participant dispatch
-                  </button>
+                  {incident.kind !== 'judge_no_show' && (
+                    <button type="button" className={buttonClass} onClick={() => void dispatchIncident(incident.id)} disabled={saving}>
+                      Queue participant dispatch
+                    </button>
+                  )}
                 </div>
                 {related.map((dispatch) => (
                   <div key={dispatch.id} className="mt-4 rounded-lg bg-slate-950 p-4">
@@ -512,6 +495,12 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
                         Follow-up action {dispatch.followup_action_id} is persisted in the Action Queue.
                       </p>
                     )}
+                    {dispatch.participant_call_action_id && (
+                      <p className="mt-2 text-xs text-cyan-300">
+                        Participant call approval {dispatch.participant_call_action_id} is in Approvals.
+                        {dispatch.call_sid ? ` Mock call: ${dispatch.call_sid}.` : ''}
+                      </p>
+                    )}
                   </div>
                 ))}
               </article>
@@ -525,42 +514,30 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
         <div className="mb-4">
           <h3 className="text-lg font-semibold">Room changes</h3>
           <p className="mt-1 text-sm text-slate-400">
-            Choose which teams in the old room are affected. Notifications are queued for acknowledgement; no calls or SMS are sent.
+            Move one team at a time. Only an available room can be selected, and the destination is reserved while acknowledgement is pending. No calls or SMS are sent.
           </p>
         </div>
         <form onSubmit={createRoomChange} className="grid gap-3 md:grid-cols-2">
           <label className="text-sm text-slate-300">
-            Current room
-            <input className={fieldClass} value={oldRoom} onChange={(event) => { setOldRoom(event.target.value); setSelectedRoomTeams([]) }} required />
-          </label>
-          <label className="text-sm text-slate-300">
-            New room
-            <input className={fieldClass} value={newRoom} onChange={(event) => setNewRoom(event.target.value)} required />
-          </label>
-          <label className="text-sm text-slate-300">
-            Affected teams
-            <select className={fieldClass} value={roomScope} onChange={(event) => setRoomScope(event.target.value as 'all' | 'selected' | 'none')}>
-              <option value="all">All teams in current room</option>
-              <option value="selected">Choose teams</option>
-              <option value="none">No teams</option>
+            Team
+            <select className={fieldClass} value={roomTeamId} onChange={(event) => { setRoomTeamId(event.target.value); setNewRoom('') }} required>
+              <option value="">Select a team</option>
+              {teams.map(team => <option key={team.id} value={team.id}>{team.name} · {team.room}</option>)}
             </select>
           </label>
-          {roomScope === 'selected' && (
-            <fieldset className="space-y-2 text-sm text-slate-300">
-              <legend>Select teams to notify</legend>
-              {teamsInOldRoom.length === 0 && <p>No teams in this room.</p>}
-              {teamsInOldRoom.map(team => (
-                <label key={team.id} className="flex items-center gap-2">
-                  <input type="checkbox" checked={selectedRoomTeams.includes(team.id)}
-                    onChange={event => setSelectedRoomTeams(previous => event.target.checked
-                      ? [...previous, team.id] : previous.filter(id => id !== team.id))} />
-                  {team.name}
-                </label>
-              ))}
-            </fieldset>
-          )}
+          <label className="text-sm text-slate-300">
+            Current room
+            <input className={fieldClass} value={selectedRoomTeam?.room || ''} readOnly placeholder="Select a team first" />
+          </label>
+          <label className="text-sm text-slate-300">
+            Available destination room
+            <select className={fieldClass} value={newRoom} onChange={(event) => setNewRoom(event.target.value)} required disabled={!roomTeamId}>
+              <option value="">Select an available room</option>
+              {availableRooms.map(room => <option key={room.room_number} value={room.room_number}>{room.room_number}</option>)}
+            </select>
+          </label>
           <div className="md:col-span-2">
-            <button type="submit" className={buttonClass} disabled={saving || !oldRoom.trim() || !newRoom.trim() || (roomScope === 'selected' && !selectedRoomTeams.some(id => teamsInOldRoom.some(team => team.id === id)))}>
+            <button type="submit" className={buttonClass} disabled={saving || !roomTeamId || !selectedRoomTeam?.room || !newRoom}>
               Create room change
             </button>
           </div>
@@ -593,13 +570,25 @@ function EventOperations({ organizerToken, setOrganizerToken }: {
                         <p className="mt-1 text-xs text-slate-500">{dispatch.message}</p>
                         <p className="mt-1 text-xs text-slate-500">Presentation: {dispatch.presentation_at || 'not set'}</p>
                       </div>
-                      {dispatch.status === 'acknowledged' ? (
-                        <span className="text-xs text-emerald-300">Acknowledged by {dispatch.acknowledged_by || 'team'}</span>
-                      ) : (
-                        <button type="button" className={buttonClass} onClick={() => void acknowledge(change, dispatch)} disabled={saving}>
-                          Record acknowledgement
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {dispatch.notification_attempts?.length ? (
+                          <span className="text-xs text-slate-400">{dispatch.notification_attempts.length} simulated attempt(s)</span>
+                        ) : null}
+                        {dispatch.status === 'acknowledged' ? (
+                          <span className="text-xs text-emerald-300">Acknowledged by {dispatch.acknowledged_by || 'team'}</span>
+                        ) : dispatch.status === 'unreachable' ? (
+                          <span className="text-xs text-amber-300">No response · follow-up needed</span>
+                        ) : (
+                          <>
+                            <button type="button" className={buttonClass} onClick={() => void attemptRoomNotification(change, dispatch, 'no_answer')} disabled={saving}>
+                              Simulate no answer
+                            </button>
+                            <button type="button" className={buttonClass} onClick={() => void attemptRoomNotification(change, dispatch, 'acknowledged')} disabled={saving}>
+                              Simulate answered
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

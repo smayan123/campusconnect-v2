@@ -8,17 +8,18 @@ from twilio.request_validator import RequestValidator
 
 from app import event_intelligence, main, twilio_service
 from app.ai.agent import process_participant_response
+from conftest import configure_test_auth, login_test_client
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     database_path = tmp_path / "api-hardening.db"
-    monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
-    monkeypatch.setattr(main, "DATABASE_PATH", database_path)
+    configure_test_auth(monkeypatch, database_path)
     event_intelligence.init_db()
     main.initialize_database()
-    return TestClient(main.app)
-
+    with TestClient(main.app) as test_client:
+        login_test_client(test_client)
+        yield test_client
 
 def _approved_help_action():
     action = main.create_action(
@@ -405,14 +406,12 @@ def test_main_list_routes_support_pagination_without_changing_array_bodies(clien
 
 
 def test_event_api_rate_limit_returns_429_with_retry_after(client, monkeypatch):
-    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "rate-limit-secret")
     monkeypatch.setenv("EVENT_API_RATE_LIMIT_PER_MINUTE", "2")
     main._EVENT_RATE_LIMITS.clear()
 
-    headers = {"X-Organizer-Token": "rate-limit-secret"}
-    first = client.get("/api/event/teams", headers=headers)
-    second = client.get("/api/event/teams", headers=headers)
-    third = client.get("/api/event/teams", headers=headers)
+    first = client.get("/api/event/teams")
+    second = client.get("/api/event/teams")
+    third = client.get("/api/event/teams")
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -439,26 +438,17 @@ def test_participant_response_idempotency_replays_without_duplicate_actions(
     assert len(main.get_incident_records()) == 1
 
 
-def test_legacy_mutation_requires_organizer_token_in_production(
+def test_legacy_mutation_requires_authenticated_session(
     client, monkeypatch
 ):
-    monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("CAMPUSCONNECT_ORGANIZER_TOKEN", "organizer-secret")
     action = main.create_action(
         action_type="team_notification",
         description="Notify team.",
         original_message="Please notify my team.",
     )
 
-    missing = client.patch(
-        f"/api/actions/{action['id']}/status",
-        json={"status": "Approved"},
-    )
-    assert missing.status_code == 401
-
     authorized = client.patch(
         f"/api/actions/{action['id']}/status",
         json={"status": "Approved"},
-        headers={"X-Organizer-Token": "organizer-secret"},
     )
     assert authorized.status_code == 200

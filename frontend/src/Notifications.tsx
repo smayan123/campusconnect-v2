@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { API_BASE_URL } from './services/api'
+import { apiFetch } from './services/api'
 
 type RoomChange = {
   id: string
@@ -23,6 +23,25 @@ type Dispatch = {
   status: string
   timeline: Array<{ event: string; at: string; message?: string }>
 }
+type SystemNotification = {
+  id: string
+  title: string
+  message: string
+  status: string
+  severity: string
+  team_name?: string | null
+  created_at: string
+}
+type HospitalityRequest = {
+  id: string
+  requester_name: string
+  requester_type: string
+  team_name?: string | null
+  item: string
+  quantity: number
+  status: string
+  updated_at: string
+}
 type FeedItem = {
   id: string
   team: string
@@ -33,13 +52,10 @@ type FeedItem = {
   needsAttention: boolean
 }
 
-async function readAll<T>(path: string, token: string, signal: AbortSignal): Promise<T[]> {
+async function readAll<T>(path: string, csrfToken: string, signal: AbortSignal): Promise<T[]> {
   const items: T[] = []
   for (let offset = 0; ; offset += 200) {
-    const response = await fetch(`${API_BASE_URL}${path}?limit=200&offset=${offset}`, {
-      headers: { 'X-Organizer-Token': token },
-      signal,
-    })
+    const response = await apiFetch(`${path}?limit=200&offset=${offset}`, { signal }, csrfToken)
     const data = await response.json()
     if (!response.ok) throw new Error(data.detail || `Could not load notifications (${response.status})`)
     if (!Array.isArray(data)) throw new Error('Unexpected notification response')
@@ -48,25 +64,22 @@ async function readAll<T>(path: string, token: string, signal: AbortSignal): Pro
   }
 }
 
-function Notifications({ organizerToken, setOrganizerToken }: {
-  organizerToken: string
-  setOrganizerToken: (value: string) => void
-}) {
+function Notifications({ csrfToken }: { csrfToken: string }) {
   const [items, setItems] = useState<FeedItem[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [filter, setFilter] = useState<'all' | 'attention'>('all')
   const load = useCallback(async (signal: AbortSignal) => {
-    const token = organizerToken.trim()
-    if (!token) return
     setLoading(true)
     setError('')
     try {
-      const [rooms, incidents, dispatches] = await Promise.all([
-        readAll<RoomChange>('/api/event/room-changes', token, signal),
-        readAll<Incident>('/api/event/incidents', token, signal),
-        readAll<Dispatch>('/api/event/dispatches', token, signal),
+      const [rooms, incidents, dispatches, systemNotifications, hospitality] = await Promise.all([
+        readAll<RoomChange>('/api/event/room-changes', csrfToken, signal),
+        readAll<Incident>('/api/event/incidents', csrfToken, signal),
+        readAll<Dispatch>('/api/event/dispatches', csrfToken, signal),
+        readAll<SystemNotification>('/api/event/setup/notifications', csrfToken, signal),
+        readAll<HospitalityRequest>('/api/event/setup/hospitality/requests', csrfToken, signal),
       ])
       if (signal.aborted) return
       const roomItems: FeedItem[] = rooms.flatMap(change => change.dispatches.map(d => ({
@@ -92,7 +105,25 @@ function Notifications({ organizerToken, setOrganizerToken }: {
           needsAttention: ['needs_help', 'needs_clarification', 'queued', 'pending', 'contact_pending'].includes(d.status),
         }
       })
-      setItems([...roomItems, ...dispatchItems])
+      const systemItems: FeedItem[] = systemNotifications.map(notification => ({
+        id: `system:${notification.id}`,
+        team: notification.team_name || 'Event operations',
+        reason: notification.title,
+        status: notification.status === 'resolved' ? 'Resolved' : 'Needs attention',
+        delivery: 'In-app alert',
+        detail: `${notification.message} · ${notification.created_at}`,
+        needsAttention: notification.status === 'open',
+      }))
+      const hospitalityItems: FeedItem[] = hospitality.map(request => ({
+        id: `hospitality:${request.id}`,
+        team: request.team_name || request.requester_type,
+        reason: `${request.item} · Qty ${request.quantity} · ${request.requester_name}`,
+        status: request.status,
+        delivery: 'Organizer approval workflow',
+        detail: `Updated ${request.updated_at}`,
+        needsAttention: request.status === 'pending' || request.status === 'approved',
+      }))
+      setItems([...roomItems, ...dispatchItems, ...systemItems, ...hospitalityItems])
     } catch (err) {
       if (!signal.aborted) {
         setItems([])
@@ -101,29 +132,24 @@ function Notifications({ organizerToken, setOrganizerToken }: {
     } finally {
       if (!signal.aborted) setLoading(false)
     }
-  }, [organizerToken])
+  }, [csrfToken])
 
   useEffect(() => {
     const controller = new AbortController()
     setItems([])
     setError('')
-    if (!organizerToken.trim()) { setLoading(false); return () => controller.abort() }
     void load(controller.signal)
     const timer = window.setInterval(() => void load(controller.signal), 8000)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [load, refresh, organizerToken])
+  }, [load, refresh])
 
   const visible = items.filter(item => filter === 'all' || item.needsAttention)
   return (
     <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-900 p-5">
       <h2 className="text-xl font-semibold">Notifications</h2>
-      <p className="text-sm text-slate-400">Team room updates and participant dispatch activity. Demo records do not confirm calls or SMS delivery.</p>
-      {<label className="block text-sm">Organizer access token
-        <input type="password" autoComplete="off" value={organizerToken} onChange={e => setOrganizerToken(e.target.value)}
-          className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-950 p-2" />
-      </label>}
+      <p className="text-sm text-slate-400">Event alerts, room updates, participant dispatch activity and hospitality approvals. Simulated attempts do not confirm calls or SMS delivery.</p>
       <div className="flex flex-wrap gap-3">
-        <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={!organizerToken.trim() || loading}
+        <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={loading}
           className="rounded-lg border border-slate-700 px-3 py-2">Refresh</button>
         <select aria-label="Filter notifications" value={filter} onChange={e => setFilter(e.target.value as 'all' | 'attention')}
           className="rounded-lg border border-slate-700 bg-slate-950 p-2">
@@ -132,7 +158,7 @@ function Notifications({ organizerToken, setOrganizerToken }: {
       </div>
       {error && <p role="alert" className="text-red-300">{error}</p>}
       {loading && <p role="status">Loading activity…</p>}
-      {!loading && !error && visible.length === 0 && <p className="text-sm text-slate-400">{organizerToken.trim() ? 'No matching activity.' : 'Enter your organizer token to view activity.'}</p>}
+      {!loading && !error && visible.length === 0 && <p className="text-sm text-slate-400">No matching activity.</p>}
       <div className="space-y-3">{visible.map(item => (
         <article key={item.id} className="rounded-lg border border-slate-800 bg-slate-950 p-4">
           <h3 className="font-semibold text-cyan-300">{item.team}</h3>

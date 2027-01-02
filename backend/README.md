@@ -6,12 +6,14 @@ From the repository root:
 
 ~~~bash
 cp .env.example .env
-# Set a long random CAMPUSCONNECT_ORGANIZER_TOKEN in .env.
 cd backend
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+# Generate an administrator password hash; copy the printed hash into the
+# root .env value for CAMPUSCONNECT_ADMIN_PASSWORD_HASH.
+python -m app.auth
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file ../.env
 ~~~
 
@@ -21,9 +23,9 @@ The backend uses SQLite by default at backend/app/campusconnect.db. The core API
 
 ## Event Intelligence demo
 
-All Event Intelligence routes require X-Organizer-Token with the value configured by CAMPUSCONNECT_ORGANIZER_TOKEN. This includes GET routes that return team, participant, dispatch, incident, room-change, and summary data.
+All Event Intelligence routes require an authenticated administrator session. Login uses a password hash configured in the backend environment; API requests use an HttpOnly cookie and CSRF protection.
 
-1. Enter the organizer token in the Event Intelligence dashboard.
+1. Log in with the administrator password configured locally.
 2. POST /api/event/seed-demo to create the synthetic teams and participants.
 3. GET /api/event/teams; Team 12's absent participant is P12-B.
 4. POST /api/event/incidents with {"team_id":"TEAM-12","participant_id":"P12-B","kind":"missing_participant","description":"Participant missing at check-in","priority":1}.
@@ -34,11 +36,13 @@ All Event Intelligence routes require X-Organizer-Token with the value configure
 
 The complete implemented route list and request models are in ../docs/api-contract.md.
 
-## Organizer token
+## Administrator login and sessions
 
-Set CAMPUSCONNECT_ORGANIZER_TOKEN to a long random secret in the backend environment. The Event Intelligence dashboard asks the organizer to enter it and sends it in the X-Organizer-Token header for all Event Intelligence reads and writes. The value is held only in page memory; never put it in a VITE_ variable or commit it.
+Generate a password hash from the backend directory with `python -m app.auth`. The command prompts twice without echoing the password and prints a scrypt verifier. Set that value as `CAMPUSCONNECT_ADMIN_PASSWORD_HASH` in the root `.env`; do not set the plaintext password in any environment variable. The server fails closed when the hash is absent or invalid.
 
-If the backend token is unset, Event Intelligence routes fail closed with HTTP 503. A missing or incorrect request token returns HTTP 401. The API ignores caller-supplied acknowledged_by identity and records the authenticated organizer role for room acknowledgements.
+Sessions are random opaque identifiers stored hashed in SQLite, with server-side expiry controlled by `AUTH_SESSION_TTL_SECONDS` (default 8 hours). The cookie is HttpOnly and SameSite=Strict; Secure defaults on in production. The frontend keeps the CSRF token in memory and sends it on state-changing requests. Browser writes also require an allowed Origin. No session signing key is needed because the random session identifiers are validated against the server-side session table.
+
+The API provides `POST /api/auth/login`, `GET /api/auth/session`, and `POST /api/auth/logout`. Do not store passwords, session IDs, or CSRF tokens in localStorage or sessionStorage. The room acknowledgement API ignores caller-supplied `acknowledged_by` identity and records the authenticated organizer role.
 
 ## Dispatch lifecycle
 
@@ -70,6 +74,6 @@ TWILIO_FROM_NUMBER is the documented sender variable; TWILIO_PHONE_NUMBER remain
 
 - Mock calls remain enabled by default. The action-execution endpoint creates unique mock call records and rejects requests that attempt to confirm a real call.
 - Event dispatch and room-change fan-out create persisted queue records. They do not independently send real calls or SMS.
-- Use only synthetic participant records in the demo. Keep Twilio credentials and organizer tokens in environment variables, never source control.
+- Use only synthetic participant records in the demo. Keep Twilio credentials and password configuration in environment variables, never source control.
 - Real calling or messaging requires explicit operational review, consent and opt-out handling, quiet hours, delivery callbacks, retry caps, and monitoring.
 - The current MVP has no independent event watcher, scheduler/worker, WebSocket event stream, or PostgreSQL deployment.
