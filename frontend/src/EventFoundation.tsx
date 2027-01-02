@@ -50,6 +50,8 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       setSummary(summaryData)
       setRooms(roomData)
       setJudges(judgeData)
+      setContacts(contactData)
+      setContactDrafts(Object.fromEntries(contactData.map((contact: OrganizerContact) => [contact.id, contact])))
       setJudgeNames(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.name])))
       setEventDate(summaryData.config.event_start_date || '')
     } catch (err) {
