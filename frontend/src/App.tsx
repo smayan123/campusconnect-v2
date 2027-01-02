@@ -650,6 +650,10 @@ function App() {
     return <TeamCheckIn csrfToken="" />
   }
 
+  if (window.location.pathname.startsWith('/judge-check-in/')) {
+    return <JudgeCheckIn />
+  }
+
   if (authStatus === 'checking') {
     return (
       <main className="grid min-h-screen place-items-center bg-slate-950 text-slate-100">
