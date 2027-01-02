@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import json
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -164,6 +165,31 @@ def _scan_room_notifications(current_time: datetime) -> None:
                 )
 
 
+def _resolve_hospitality_reminders(request_id: str) -> None:
+    """Resolve every reminder for a request once it is no longer active."""
+    prefix = f"hospitality-reminder:{request_id}:"
+    timestamp = datetime.now(timezone.utc).isoformat()
+    with event_setup.connect() as db:
+        rows = db.execute(
+            "SELECT notification_id,data FROM event_notifications WHERE dedupe_key LIKE ?",
+            (prefix + "%",),
+        ).fetchall()
+        for row in rows:
+            notification = json.loads(row["data"])
+            if notification.get("status") == "resolved":
+                continue
+            notification["status"] = "resolved"
+            notification["updated_at"] = timestamp
+            notification.setdefault("timeline", []).append({
+                "event": "notification_resolved",
+                "at": timestamp,
+            })
+            db.execute(
+                "UPDATE event_notifications SET data=? WHERE notification_id=?",
+                (json.dumps(notification), row["notification_id"]),
+            )
+
+
 def _scan_hospitality_reminders(current_time: datetime) -> None:
     """Create one in-app reminder per 20-minute window for active judge requests."""
     requests = event_setup.list_hospitality_requests()
@@ -171,6 +197,7 @@ def _scan_hospitality_reminders(current_time: datetime) -> None:
         if request.get("requester_type") != "judge":
             continue
         if request.get("status") not in {"pending", "approved"}:
+            _resolve_hospitality_reminders(request["id"])
             continue
         created = _parse_timestamp(request.get("created_at"))
         if created is None:
@@ -179,8 +206,16 @@ def _scan_hospitality_reminders(current_time: datetime) -> None:
         if elapsed_minutes < 20:
             continue
         slot = elapsed_minutes // 20
+        dedupe_key = f"hospitality-reminder:{request['id']}:{slot}"
+        with event_setup.connect() as db:
+            already_created = db.execute(
+                "SELECT 1 FROM event_notifications WHERE dedupe_key=?",
+                (dedupe_key,),
+            ).fetchone()
+        if already_created:
+            continue
         event_setup.upsert_event_notification(
-            f"hospitality-reminder:{request['id']}:{slot}",
+            dedupe_key,
             kind="hospitality_judge_reminder",
             title="Judge hospitality request needs follow-up",
             message=(
@@ -197,11 +232,18 @@ def _scan_hospitality_reminders(current_time: datetime) -> None:
 
 
 def scan_once(current_time: datetime | None = None) -> None:
-    """Run one idempotent scan; exposed for deterministic tests and operations."""
+    """Run each independent event scan even if another scan encounters bad data."""
     instant = (current_time or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    _scan_attendance(instant)
-    _scan_room_notifications(instant)
-    _scan_hospitality_reminders(instant)
+    scans = (
+        ("attendance", _scan_attendance),
+        ("room notifications", _scan_room_notifications),
+        ("hospitality reminders", _scan_hospitality_reminders),
+    )
+    for scan_name, scan in scans:
+        try:
+            scan(instant)
+        except Exception:
+            logger.exception("Event watcher %s scan failed", scan_name)
 
 
 async def run() -> None:
