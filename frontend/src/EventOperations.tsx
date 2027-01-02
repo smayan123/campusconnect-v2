@@ -51,7 +51,7 @@ type RoomDispatch = {
   team_name: string
   presentation_at?: string
   message: string
-  status: 'pending' | 'acknowledged' | 'unreachable'
+  status: 'pending' | 'acknowledged' | 'unreachable' | 'cancelled'
   acknowledged_by?: string
   acknowledged_at?: string
   notification_attempts?: Array<{ attempt: number; recipient_type: string; recipient_name: string; outcome: string; at: string }>
@@ -604,6 +604,8 @@ function EventOperations({ csrfToken }: {
                           <span className="text-xs text-emerald-300">Acknowledged by {dispatch.acknowledged_by || 'team'}</span>
                         ) : dispatch.status === 'unreachable' ? (
                           <span className="text-xs text-amber-300">No response · follow-up needed</span>
+                        ) : dispatch.status === 'cancelled' ? (
+                          <span className="text-xs text-slate-400">Cancelled</span>
                         ) : (
                           <>
                             <button type="button" className={buttonClass} onClick={() => void attemptRoomNotification(change, dispatch, 'no_answer')} disabled={saving}>
