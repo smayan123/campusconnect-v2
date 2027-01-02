@@ -792,6 +792,34 @@ def list_contacts() -> list[dict[str, Any]]:
     return _read_all("event_setup_contacts", "contact_id")
 
 
+class OrganizerContactUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    role: str = Field(default="", max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+    email: str | None = Field(default=None, max_length=254)
+
+
+@router.put("/contacts/{contact_id}")
+def update_contact(contact_id: str, data: OrganizerContactUpdate) -> dict[str, Any]:
+    contact = {
+        "id": contact_id,
+        "name": data.name.strip(),
+        "role": data.role.strip(),
+        "phone": data.phone.strip() if data.phone else None,
+        "email": data.email.strip() if data.email else None,
+    }
+    if not contact["name"]:
+        raise HTTPException(422, "Organizer contact name is required.")
+    with connect() as db:
+        row = db.execute(
+            "SELECT 1 FROM event_setup_contacts WHERE contact_id=?", (contact_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Organizer contact not found.")
+        _save(db, "event_setup_contacts", "contact_id", contact_id, contact)
+    return contact
+
+
 class VolunteerCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     role: str = Field(default="Event volunteer", max_length=120)
