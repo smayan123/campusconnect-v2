@@ -1248,6 +1248,23 @@ def execute_action(
             detail="to_number must use E.164 international format.",
         )
 
+    # Live calls require both an explicit per-action confirmation and a server-side opt-in.
+    # This keeps real-world calling disabled by default, including on fresh deployments.
+    real_calls_enabled = os.getenv("ALLOW_REAL_CALLS", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if not MOCK_CALLS and (not data.confirm_real_call or not real_calls_enabled):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Real outbound calls require confirm_real_call=true and "
+                "ALLOW_REAL_CALLS=true on the server."
+            ),
+        )
+    if data.confirm_real_call and (MOCK_CALLS or not real_calls_enabled):
+        raise HTTPException(
+            status_code=409,
+            detail="Real outbound calls are not enabled by the server.",
+        )
+
     supported_types = {
         "help_incident", "team_notification", "organizer_review",
         "team_lead_followup", "late_arrival_update", "participant_call",
