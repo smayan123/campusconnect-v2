@@ -197,7 +197,8 @@ async def request_context_and_event_rate_limit(request: Request, call_next):
             response.headers["X-RateLimit-Remaining"] = str(remaining)
         return response
     except Exception:
-        logger.exception("Unhandled request exception method=%s path=%s", request.method, request.url.path)
+        safe_path = re.sub(r"(/api/public/judge-check-in/)[^/]+", r"\1[REDACTED]", request.url.path)
+        logger.exception("Unhandled request exception method=%s path=%s", request.method, safe_path)
         raise
     finally:
         _request_id_context.reset(request_token)
