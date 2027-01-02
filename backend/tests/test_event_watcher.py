@@ -140,3 +140,45 @@ def test_organizer_acknowledgement_persists_until_alert_is_resolved(tmp_path, mo
         severity="warning",
     )
     assert resolved["status"] == "resolved"
+
+def test_watcher_creates_one_judge_hospitality_reminder_per_twenty_minute_window(tmp_path, monkeypatch):
+    database_path = tmp_path / "watcher-hospitality-reminders.db"
+    monkeypatch.setattr(event_setup, "DB_PATH", database_path)
+    monkeypatch.setattr(event_intelligence, "DB_PATH", database_path)
+    event_intelligence.init_db()
+    event_setup.seed_foundation()
+
+    created_at = datetime(2027, 1, 2, 8, 0, tzinfo=timezone.utc).isoformat()
+    with event_setup.connect() as db:
+        request = {
+            "id": "HOSP-REMINDER-TEST",
+            "requester_type": "judge",
+            "requester_id": "J01",
+            "requester_name": "Judge Example",
+            "category": "juice",
+            "status": "pending",
+            "created_at": created_at,
+        }
+        event_setup._save(db, "event_hospitality_requests", "request_id", request["id"], request)
+
+    event_watcher.scan_once(datetime(2027, 1, 2, 8, 19, tzinfo=timezone.utc))
+    assert not [
+        item for item in event_setup.list_event_notifications(limit=200, offset=0)
+        if item.get("kind") == "hospitality_judge_reminder"
+    ]
+
+    event_watcher.scan_once(datetime(2027, 1, 2, 8, 21, tzinfo=timezone.utc))
+    event_watcher.scan_once(datetime(2027, 1, 2, 8, 22, tzinfo=timezone.utc))
+    reminders = [
+        item for item in event_setup.list_event_notifications(limit=200, offset=0)
+        if item.get("kind") == "hospitality_judge_reminder"
+    ]
+    assert len(reminders) == 1
+
+    event_watcher.scan_once(datetime(2027, 1, 2, 8, 41, tzinfo=timezone.utc))
+    reminders = [
+        item for item in event_setup.list_event_notifications(limit=200, offset=0)
+        if item.get("kind") == "hospitality_judge_reminder"
+    ]
+    assert len(reminders) == 2
+
