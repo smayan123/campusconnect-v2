@@ -314,3 +314,23 @@ def test_judge_self_checkin_link_requires_authentication_for_generation(tmp_path
     with TestClient(main.app) as client:
         denied = client.post("/api/event/setup/judges/J01/check-in-link")
         assert denied.status_code in {401, 403}
+
+def test_public_judge_checkin_token_is_redacted_from_unhandled_exception_logs(tmp_path, monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    monkeypatch.setattr(event_setup, "DB_PATH", tmp_path / "judge-log-redaction.db")
+    event_setup.seed_foundation()
+    token = "sensitive-judge-link-token-123456"
+
+    def fail_token_lookup(_token):
+        raise RuntimeError("simulated unexpected lookup failure")
+
+    monkeypatch.setattr(event_setup, "_judge_link_hash", fail_token_lookup)
+
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        response = client.get(f"/api/public/judge-check-in/{token}")
+
+    assert response.status_code == 500
+    assert token not in caplog.text
+    assert "/api/public/judge-check-in/[REDACTED]" in caplog.text
