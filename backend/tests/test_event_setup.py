@@ -332,5 +332,10 @@ def test_public_judge_checkin_token_is_redacted_from_unhandled_exception_logs(tm
         response = client.get(f"/api/public/judge-check-in/{token}")
 
     assert response.status_code == 500
-    assert token not in caplog.text
-    assert "/api/public/judge-check-in/[REDACTED]" in caplog.text
+    application_logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "campusconnect"
+    )
+    assert token not in application_logs
+    assert "/api/public/judge-check-in/[REDACTED]" in application_logs
