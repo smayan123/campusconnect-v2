@@ -85,6 +85,10 @@ def init_db() -> None:
             contact_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS event_setup_volunteers (
+            volunteer_id TEXT PRIMARY KEY,
+            data TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS event_hospitality_requests (
             request_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
@@ -786,6 +790,43 @@ def verify_judge_check_in(judge_id: str, data: JudgeCheckIn) -> dict[str, Any]:
 @router.get("/contacts")
 def list_contacts() -> list[dict[str, Any]]:
     return _read_all("event_setup_contacts", "contact_id")
+
+
+class VolunteerCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    role: str = Field(default="Event volunteer", max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+
+
+@router.get("/volunteers")
+def list_volunteers() -> list[dict[str, Any]]:
+    return _read_all("event_setup_volunteers", "volunteer_id")
+
+
+@router.post("/volunteers")
+def create_volunteer(data: VolunteerCreate) -> dict[str, Any]:
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Volunteer name is required.")
+    volunteer = {
+        "id": f"VOL-{uuid.uuid4().hex[:8].upper()}",
+        "name": name,
+        "role": data.role.strip() or "Event volunteer",
+        "phone": data.phone.strip() if data.phone else None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with connect() as db:
+        _save(db, "event_setup_volunteers", "volunteer_id", volunteer["id"], volunteer)
+    return volunteer
+
+
+@router.delete("/volunteers/{volunteer_id}")
+def delete_volunteer(volunteer_id: str) -> dict[str, Any]:
+    with connect() as db:
+        cursor = db.execute("DELETE FROM event_setup_volunteers WHERE volunteer_id = ?", (volunteer_id,))
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Volunteer not found.")
+    return {"success": True, "id": volunteer_id}
 
 
 
