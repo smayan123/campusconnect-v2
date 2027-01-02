@@ -1242,21 +1242,10 @@ def execute_action(
     to_number = (data.to_number or "").strip()
     participant_name = data.participant_name.strip() or "Participant"
 
-    # Real outbound calls are deliberately unavailable through this endpoint.
-    if data.confirm_real_call:
-        raise HTTPException(
-            status_code=409,
-            detail="Real calls are disabled. Set confirm_real_call=false to run the mock workflow.",
-        )
-    if to_number and not re.fullmatch(r"\+[1-9]\d{7,14}", to_number):
+    if to_number and not re.fullmatch(r"\\+[1-9]\\d{7,14}", to_number):
         raise HTTPException(
             status_code=422,
             detail="to_number must use E.164 international format.",
-        )
-    if to_number and not MOCK_CALLS:
-        raise HTTPException(
-            status_code=409,
-            detail="Mock calls are disabled; real outbound calls are not permitted here.",
         )
 
     supported_types = {
@@ -1276,11 +1265,6 @@ def execute_action(
                 raise HTTPException(
                     status_code=400,
                     detail=f"Unsupported action type: {action.get('type')}",
-                )
-            if action.get("type") == "participant_call" and not MOCK_CALLS:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Participant calls are restricted to mock mode.",
                 )
             if action["status"] != "Approved":
                 raise HTTPException(
@@ -1312,58 +1296,62 @@ def execute_action(
             )
 
     logger.info("Action execution claimed", extra={"action_id": action_id})
-    mock_call_record = None
+    call_record = None
     action_type = action["type"]
-    if action_type in {"help_incident", "participant_call"}:
+    call_action_types = {"help_incident", "participant_call", "team_lead_followup"}
+    if action_type in call_action_types:
         to_number = to_number or (action.get("to_number") or "").strip()
         participant_name = action.get("participant_name") or participant_name
-    if action_type == "participant_call" and not to_number:
-        failure_message = "Participant call action has no configured participant number."
+
+    if action_type in call_action_types and not MOCK_CALLS and not to_number:
+        failure_message = "Real call action has no configured recipient number."
         _fail_action_execution(action_id, execution_token, failure_message)
         raise HTTPException(status_code=409, detail=failure_message)
 
-    if action_type in {"help_incident", "participant_call"} and to_number:
+    if action_type in call_action_types and to_number:
         try:
             call_result = start_outbound_call(
                 to_number=to_number,
                 participant_name=participant_name,
                 idempotency_key=action_id,
             )
-            if not call_result.get("success") or call_result.get("mode") != "mock":
+            expected_mode = "mock" if MOCK_CALLS else "twilio"
+            if not call_result.get("success") or call_result.get("mode") != expected_mode:
                 raise RuntimeError(
                     call_result.get(
                         "error",
-                        "Outbound call did not return a successful mock result.",
+                        f"Outbound call did not return a successful {expected_mode} result.",
                     )
                 )
             call_sid = call_result.get("call_sid")
             if not call_sid:
-                raise RuntimeError("Mock call provider returned no call SID.")
+                raise RuntimeError("Outbound call provider returned no call SID.")
             now = utc_now()
-            mock_call_record = {
+            call_record = {
                 "id": call_sid,
                 "call_sid": call_sid,
                 "name": participant_name,
                 "team": action.get("team", "Not assigned"),
-                "status": "Queued",
+                "status": call_result.get("status", "queued"),
                 "phoneNumber": to_number,
                 "createdAt": now,
-                "mode": "mock",
+                "mode": expected_mode,
                 "incident_id": action.get("incident_id"),
                 "action_id": action_id,
                 "participant_id": action.get("participant_id"),
             }
-            save_call(mock_call_record)
+            save_call(call_record)
         except Exception as error:
-            failure_message = f"Mock outbound call failed: {error}"
-            logger.exception("Mock outbound call failed", extra={"action_id": action_id})
+            failure_message = f"Outbound call failed: {error}"
+            logger.exception("Outbound call failed", extra={"action_id": action_id})
             _fail_action_execution(action_id, execution_token, failure_message)
             raise HTTPException(status_code=502, detail=failure_message) from error
         outcome = (
-            f"Mock outbound call queued for {participant_name}. "
-            "No real-world call was placed."
+            f"Real Twilio call initiated for {participant_name}."
+            if not MOCK_CALLS
+            else f"Mock outbound call queued for {participant_name}. No real-world call was placed."
         )
-    elif action_type in {"help_incident", "participant_call"}:
+    elif action_type in call_action_types:
         outcome = (
             "Simulation successful: assistance request for "
             f"{action.get('room_number') or 'an unspecified location'} "
@@ -1373,8 +1361,6 @@ def execute_action(
         outcome = "Simulation successful: a team notification was prepared for delivery."
     elif action_type == "organizer_review":
         outcome = "Simulation successful: the participant response was prepared for organizer review."
-    elif action_type == "team_lead_followup":
-        outcome = "Simulation successful: team-lead follow-up was queued for organizer-approved contact."
     else:
         outcome = (
             "Simulation successful: the organizer dispatch queue was updated "
@@ -1383,17 +1369,18 @@ def execute_action(
         )
 
     completed_at = utc_now()
+    execution_mode = call_record.get("mode") if call_record else "simulation"
     execution_record = {
-        "mode": "simulation",
-        "status": "simulated",
+        "mode": execution_mode,
+        "status": call_record.get("status", "simulated") if call_record else "simulated",
         "success": True,
         "message": outcome,
         "started_at": started_at,
         "completed_at": completed_at,
-        "real_world_action_performed": False,
+        "real_world_action_performed": bool(call_record and call_record.get("mode") == "twilio"),
     }
-    if mock_call_record:
-        execution_record["call_sid"] = mock_call_record["call_sid"]
+    if call_record:
+        execution_record["call_sid"] = call_record["call_sid"]
         execution_record["to_number_masked"] = (
             "*" * max(0, len(to_number) - 4) + to_number[-4:]
         )
@@ -1404,10 +1391,10 @@ def execute_action(
 
     return {
         "success": True,
-        "message": "Action execution simulation completed.",
+        "message": "Action execution completed.",
         "execution": execution_record,
         "action": completed_action,
-        "mock_call": mock_call_record,
+        "call": call_record,
     }
 
 
