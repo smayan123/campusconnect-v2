@@ -19,7 +19,7 @@ const useCases = [
 ['Judge needs refreshments','Event Intelligence → Hospitality','Review the request, coordinate with the hospitality volunteer and update its status.']
 ]
 const pages: [Page,string][] = [
-['Overview','Event snapshot, milestones and operational attention.'],['Event Intelligence','Event foundation, team check-in, hospitality and event operations.'],['Incidents','Track participant issues and status.'],['Approvals','Make organizer decisions on pending actions.'],['Action Queue','Inspect, approve and separately execute actions.'],['Live calls','Review outbound call records.'],['Room changes','Track room-change requests and notifications.'],['Notifications','Review event notification activity.'],['Call Configuration','Select mock mode; live mode is server-gated.']
+['Overview','Event snapshot, milestones and operational attention.'],['Event Intelligence','Event foundation, team check-in, hospitality and event operations.'],['Incidents','Track participant issues and status.'],['Approvals','Make organizer decisions on pending actions.'],['Action Queue','Inspect, approve and separately execute actions.'],['Live calls','Review outbound call records.'],['Room changes','Track room-change requests and notifications.'],['Notifications','Review event notification activity.'],['Call Configuration','Select mock mode; live mode is server-gated.'],['Datasets','Browse participants, judges and volunteers separately.']
 ]
 export default function WorkflowGuide({onNavigate}:{onNavigate:(page:Page)=>void}) {
  const [open,setOpen]=useState(0)
