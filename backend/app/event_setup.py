@@ -878,7 +878,7 @@ def acknowledge_event_notification(notification_id: str) -> dict[str, Any]:
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            "SELECT data FROM event_notifications WHERE notification_id=?",
+            "SELECT notification_id,data FROM event_notifications WHERE notification_id=?",
             (notification_id,),
         ).fetchone()
         if row is None:
