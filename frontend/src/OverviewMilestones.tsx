@@ -74,11 +74,12 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
 
   useEffect(() => {
     let active = true
-    const load = () => Promise.all([
-      apiFetch('/api/event/setup/summary', {}, csrfToken),
-      apiFetch('/api/event/summary', {}, csrfToken),
-    ])
-      .then(async ([setupResponse, operationsResponse]) => {
+    const load = async () => {
+      try {
+        const [setupResponse, operationsResponse] = await Promise.all([
+          apiFetch('/api/event/setup/summary', {}, csrfToken),
+          apiFetch('/api/event/summary', {}, csrfToken),
+        ])
         const [setupData, operationsData] = await Promise.all([
           setupResponse.json(), operationsResponse.json(),
         ])
@@ -88,30 +89,14 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
         if (active) {
           setSummary(setupData)
           setOperations(operationsData)
+          setError('')
         }
-      })
-      .catch(err => {
+      } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Could not load event overview')
-      })
-    const interval = window.setInterval(() => {
-      void load()
-        .then(async ([setupResponse, operationsResponse]) => {
-          const [setupData, operationsData] = await Promise.all([
-            setupResponse.json(), operationsResponse.json(),
-          ])
-          if (!setupResponse.ok || !operationsResponse.ok) {
-            throw new Error(setupData.detail || operationsData.detail || 'Could not refresh event overview')
-          }
-          if (active) {
-            setSummary(setupData)
-            setOperations(operationsData)
-            setError('')
-          }
-        })
-        .catch(err => {
-          if (active) setError(err instanceof Error ? err.message : 'Could not refresh event overview')
-        })
-    }, 15000)
+      }
+    }
+    void load()
+    const interval = window.setInterval(() => void load(), 15000)
     return () => { active = false; window.clearInterval(interval) }
   }, [csrfToken])
 
