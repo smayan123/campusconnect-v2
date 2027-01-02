@@ -314,3 +314,37 @@ def test_judge_self_checkin_link_requires_authentication_for_generation(tmp_path
     with TestClient(main.app) as client:
         denied = client.post("/api/event/setup/judges/J01/check-in-link")
         assert denied.status_code in {401, 403}
+
+def test_duplicate_active_hospitality_request_is_rejected_but_completed_request_can_repeat(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "hospitality-dedupe.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    payload = {
+        "requester_type": "participant",
+        "requester_id": "T01-P02",
+        "team_id": "TEAM-01",
+        "category": "water",
+        "item": "Drinking water",
+        "quantity": 1,
+    }
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        first = client.post("/api/event/setup/hospitality/requests", json=payload)
+        assert first.status_code == 200
+        duplicate = client.post("/api/event/setup/hospitality/requests", json=payload)
+        assert duplicate.status_code == 409
+
+        rejected = client.post(
+            f"/api/event/setup/hospitality/requests/{first.json()['id']}/decision",
+            json={"status": "rejected", "organizer": "Organizer"},
+        )
+        assert rejected.status_code == 200
+        retry = client.post("/api/event/setup/hospitality/requests", json=payload)
+        assert retry.status_code == 200
+
