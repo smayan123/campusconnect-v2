@@ -970,15 +970,18 @@ def create_hospitality_request(data: HospitalityRequestCreate) -> dict[str, Any]
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         existing_rows = db.execute(
-            "SELECT data FROM event_hospitality_requests"
+            """
+            SELECT data FROM event_hospitality_requests
+            WHERE json_extract(data, '$.requester_type')=?
+              AND json_extract(data, '$.requester_id')=?
+              AND json_extract(data, '$.category')=?
+              AND json_extract(data, '$.status') IN ('pending', 'approved')
+            """,
+            (data.requester_type, data.requester_id, data.category),
         ).fetchall()
         duplicate = next((
-            json.loads(row["data"]) for row in existing_rows
-            if json.loads(row["data"]).get("requester_type") == data.requester_type
-            and json.loads(row["data"]).get("requester_id") == data.requester_id
-            and json.loads(row["data"]).get("category") == data.category
-            and str(json.loads(row["data"]).get("item", "")).strip().casefold() == data.item.strip().casefold()
-            and json.loads(row["data"]).get("status") in {"pending", "approved"}
+            request for request in (json.loads(row["data"]) for row in existing_rows)
+            if str(request.get("item", "")).strip().casefold() == data.item.strip().casefold()
         ), None)
         if duplicate:
             raise HTTPException(
