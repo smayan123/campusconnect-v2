@@ -25,16 +25,6 @@ type OperationsSummary = {
 const DEFAULT_EVENT_TIME_ZONE = 'Asia/Kolkata'
 const formatterCache = new Map<string, Intl.DateTimeFormat>()
 
-function effectiveTimeZone(timeZone: string | null | undefined): string {
-  const requested = timeZone?.trim() || DEFAULT_EVENT_TIME_ZONE
-  try {
-    new Intl.DateTimeFormat('en-GB', { timeZone: requested })
-    return requested
-  } catch {
-    return DEFAULT_EVENT_TIME_ZONE
-  }
-}
-
 function formatterFor(timeZone: string): Intl.DateTimeFormat {
   const cached = formatterCache.get(timeZone)
   if (cached) return cached
@@ -49,6 +39,18 @@ function formatterFor(timeZone: string): Intl.DateTimeFormat {
   })
   formatterCache.set(timeZone, formatter)
   return formatter
+}
+
+function effectiveTimeZone(timeZone: string | null | undefined): string {
+  const requested = timeZone?.trim() || DEFAULT_EVENT_TIME_ZONE
+  if (formatterCache.has(requested)) return requested
+  try {
+    formatterFor(requested)
+    return requested
+  } catch {
+    formatterFor(DEFAULT_EVENT_TIME_ZONE)
+    return DEFAULT_EVENT_TIME_ZONE
+  }
 }
 
 function milestoneTarget(startDate: string, milestone: Milestone, timeZone: string): Date {
