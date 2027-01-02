@@ -46,11 +46,11 @@ def test_watcher_creates_deduplicated_attendance_and_judge_alerts(tmp_path, monk
             (json.dumps(team),),
         )
         judge_row = db.execute(
-            "SELECT data FROM event_setup_judges WHERE judge_id='JUDGE-01'"
+            "SELECT data FROM event_setup_judges WHERE judge_id='J01'"
         ).fetchone()
         judge = json.loads(judge_row["data"])
         judge["check_in_status"] = "present"
-        event_setup._save(db, "event_setup_judges", "judge_id", "JUDGE-01", judge)
+        event_setup._save(db, "event_setup_judges", "judge_id", "J01", judge)
 
     event_watcher.scan_once(scan_time + timedelta(minutes=1))
     with event_setup.connect() as db:
@@ -60,7 +60,7 @@ def test_watcher_creates_deduplicated_attendance_and_judge_alerts(tmp_path, monk
         ).fetchone()["data"])
         judge_alert = json.loads(db.execute(
             "SELECT data FROM event_notifications WHERE dedupe_key=?",
-            ("judge-checkin-overdue:judging-starts:JUDGE-01",),
+            ("judge-checkin-overdue:judging-starts:J01",),
         ).fetchone()["data"])
     assert participant_alert["status"] == "resolved"
     assert judge_alert["status"] == "resolved"
@@ -92,3 +92,51 @@ def test_watcher_room_notification_attempt_is_persistent_and_not_duplicated(tmp_
     assert saved["notification_attempts"][0]["recipient_name"] == "Aarav Iyer"
     assert saved["next_attempt_at"]
     assert event_setup.list_event_notifications(limit=200, offset=0)[0]["kind"] == "room_notification_attempt"
+
+
+def test_organizer_acknowledgement_persists_until_alert_is_resolved(tmp_path, monkeypatch):
+    database_path = tmp_path / "watcher-acknowledgement.db"
+    monkeypatch.setattr(event_setup, "DB_PATH", database_path)
+    event_setup.init_db()
+
+    created = event_setup.upsert_event_notification(
+        "test:attendance:TEAM-01:T01-P01",
+        kind="attendance_unverified",
+        title="Attendance needs verification",
+        message="Verify participant attendance.",
+        entity_id="T01-P01",
+        entity_type="participant",
+        team_name="ByteForce",
+        status="open",
+        severity="warning",
+    )
+    acknowledged = event_setup.acknowledge_event_notification(created["id"])
+    assert acknowledged["status"] == "acknowledged"
+    assert acknowledged["acknowledged_at"]
+    assert acknowledged["timeline"][-1]["event"] == "notification_acknowledged"
+
+    rescanned = event_setup.upsert_event_notification(
+        "test:attendance:TEAM-01:T01-P01",
+        kind="attendance_unverified",
+        title="Attendance needs verification",
+        message="Verify participant attendance.",
+        entity_id="T01-P01",
+        entity_type="participant",
+        team_name="ByteForce",
+        status="open",
+        severity="warning",
+    )
+    assert rescanned["status"] == "acknowledged"
+
+    resolved = event_setup.upsert_event_notification(
+        "test:attendance:TEAM-01:T01-P01",
+        kind="attendance_unverified",
+        title="Attendance needs verification",
+        message="Verify participant attendance.",
+        entity_id="T01-P01",
+        entity_type="participant",
+        team_name="ByteForce",
+        status="resolved",
+        severity="warning",
+    )
+    assert resolved["status"] == "resolved"

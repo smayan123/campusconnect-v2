@@ -9,8 +9,8 @@ type SetupSummary = {
   judges: number
   organizer_contacts: number
 }
-type Room = { room_number: string; floor: number; status: string; team_id: string | null }
-type Judge = { id: string; name: string; email: string | null; phone: string | null; assigned_room: string | null; check_in_status: string }
+type Room = { room_number: string; floor: number; status: string; team_id: string | null; judge_id?: string | null }
+type Judge = { id: string; name: string; company: string; title: string; email: string | null; phone: string | null; assigned_room: string | null; check_in_status: string; check_in_link_created_at?: string | null; self_check_in_submitted_at?: string | null; self_check_in_note?: string }
 
 const panel = 'rounded-lg border border-slate-800 bg-slate-900 p-4'
 const button = 'rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm hover:border-cyan-500 disabled:opacity-50'
@@ -20,8 +20,8 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
   const [rooms, setRooms] = useState<Room[]>([])
   const [judges, setJudges] = useState<Judge[]>([])
   const [judgeNames, setJudgeNames] = useState<Record<string, string>>({})
-  const [judgeRooms, setJudgeRooms] = useState<Record<string, string>>({})
   const [volunteerName, setVolunteerName] = useState('')
+  const [judgeLinks, setJudgeLinks] = useState<Record<string, string>>({})
   const [eventDate, setEventDate] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -47,7 +47,6 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       setRooms(roomData)
       setJudges(judgeData)
       setJudgeNames(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.name])))
-      setJudgeRooms(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.assigned_room || ''])))
       setEventDate(summaryData.config.event_start_date || '')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load event foundation')
@@ -85,15 +84,33 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: (judgeNames[judge.id] || '').trim(),
-          assigned_room: judgeRooms[judge.id] || null,
         }),
       }, csrfToken)
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Could not save judge')
-      setNotice(`${data.name} assignment saved.`)
+      setNotice(`${data.name} name saved.`)
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save judge')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function generateJudgeLink(judge: Judge) {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch(`/api/event/setup/judges/${encodeURIComponent(judge.id)}/check-in-link`, { method: 'POST' }, csrfToken)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not generate judge check-in link')
+      const url = `${window.location.origin}/judge-check-in/${data.token}`
+      setJudgeLinks(previous => ({ ...previous, [judge.id]: url }))
+      setNotice(`A private check-in link was generated for ${judge.name}. Any previous link for this judge is now invalid.`)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate judge check-in link')
     } finally {
       setSaving(false)
     }
@@ -192,20 +209,20 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       <div className="grid gap-4 xl:grid-cols-2">
         <div className={panel}>
           <h3 className="mb-2 font-semibold">Room inventory</h3>
-          <p className="mb-3 text-xs text-slate-500">101–135 and 201–235. First 50 rooms are uniquely assigned; 20 remain spare.</p>
+          <p className="mb-3 text-xs text-slate-500">101–135 and 201–235. Team rooms are reserved; spare rooms 216–235 are allocated to judges at verified check-in.</p>
           <div className="max-h-72 overflow-auto">
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 bg-slate-900 text-xs text-slate-400"><tr><th className="py-2">Room</th><th>Floor</th><th>Assignment</th></tr></thead>
               <tbody>{rooms.map(room => <tr key={room.room_number} className="border-t border-slate-800">
                 <td className="py-2">{room.room_number}</td><td>{room.floor}</td>
-                <td className={room.team_id ? 'text-cyan-300' : 'text-slate-500'}>{room.team_id || 'Available'}</td>
+                <td className={room.team_id ? 'text-cyan-300' : 'text-slate-500'}>{room.team_id || (room.judge_id ? room.judge_id : 'Available')}</td>
               </tr>)}</tbody>
             </table>
           </div>
         </div>
         <div className={panel}>
           <h3 className="mb-2 font-semibold">Judge directory</h3>
-          <p className="mb-3 text-xs text-slate-500">Synthetic placeholders only. Add real judge details after the roster is confirmed.</p>
+          <p className="mb-3 text-xs text-slate-500">Demo roster uses public CEO names as sample personas. A spare room is assigned automatically only after a volunteer verifies a judge as present.</p>
           <label className="mb-3 block text-sm text-slate-300">Volunteer name
             <input value={volunteerName} onChange={event => setVolunteerName(event.target.value)} placeholder="Name of volunteer verifying check-in" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-white" />
           </label>
@@ -215,27 +232,32 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
                 <label className="text-xs text-slate-400">Judge name
                   <input value={judgeNames[judge.id] ?? judge.name} onChange={event => setJudgeNames(old => ({ ...old, [judge.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white" />
                 </label>
-                <label className="text-xs text-slate-400">Assigned room
-                  <select value={judgeRooms[judge.id] ?? ''} onChange={event => setJudgeRooms(old => ({ ...old, [judge.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white">
-                    <option value="">Unassigned</option>
-                    {rooms.map(room => <option key={room.room_number} value={room.room_number}>{room.room_number}</option>)}
-                  </select>
-                </label>
+                <div className="text-xs text-slate-400">
+                  Company / role
+                  <p className="mt-1 rounded-lg border border-slate-700 bg-slate-900 p-2 text-sm text-white">{judge.company} · {judge.title}</p>
+                </div>
               </div>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-400">Check-in: {judge.check_in_status}</span>
+                <span className="text-xs text-slate-400">ID: {judge.id} · Check-in: {judge.check_in_status} · Room: {judge.assigned_room ? 'Room ' + judge.assigned_room : 'Assigned on check-in'}</span>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className={button} onClick={() => void saveJudge(judge)} disabled={saving || !(judgeNames[judge.id] || '').trim()}>Save assignment</button>
+                  <button type="button" className={button} onClick={() => void generateJudgeLink(judge)} disabled={saving}>Generate judge link</button>
+                  <button type="button" className={button} onClick={() => void saveJudge(judge)} disabled={saving || !(judgeNames[judge.id] || '').trim()}>Save name</button>
                   <button type="button" className={button} onClick={() => void verifyJudge(judge, 'present')} disabled={saving || judge.check_in_status === 'present'}>Verify present</button>
                   <button type="button" className={button} onClick={() => void verifyJudge(judge, 'absent')} disabled={saving || judge.check_in_status === 'absent'}>Mark absent</button>
                 </div>
               </div>
+              {judgeLinks[judge.id] && <div className="mt-2 break-all text-xs text-cyan-300"><a href={judgeLinks[judge.id]} target="_blank" rel="noreferrer">{judgeLinks[judge.id]}</a></div>}
+              <p className="mt-2 text-xs text-slate-400">
+                {judge.self_check_in_submitted_at
+                  ? `Judge submitted arrival at ${new Date(judge.self_check_in_submitted_at).toLocaleString()}. Volunteer verification is still required.${judge.self_check_in_note ? ` Note: ${judge.self_check_in_note}` : ''}`
+                  : judge.check_in_link_created_at ? 'Private link generated · Awaiting judge submission' : 'No judge link generated'}
+              </p>
             </div>)}
             {!loading && judges.length === 0 && <p className="text-sm text-slate-500">No judges seeded yet.</p>}
           </div>
         </div>
       </div>
-      <p className="text-xs text-slate-500">Participant names and judge names are placeholders. All 200 participants start as unchecked; nobody is pre-marked present or missing. No real phone calls or messages are sent.</p>
+      <p className="text-xs text-slate-500">CEO names are sample demo personas, not confirmed event attendees. All 200 participants start as unchecked. Judge rooms are assigned from the spare-room pool after verified check-in. No real phone calls or messages are sent.</p>
     </section>
   )
 }

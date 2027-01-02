@@ -54,13 +54,13 @@ def test_seed_repair_preserves_attendance_judge_and_room_progress(tmp_path, monk
             (json.dumps(team),),
         )
         judge_row = db.execute(
-            "SELECT data FROM event_setup_judges WHERE judge_id='JUDGE-01'"
+            "SELECT data FROM event_setup_judges WHERE judge_id='J01'"
         ).fetchone()
         judge = json.loads(judge_row["data"])
         judge["name"] = "Dr. Preserved"
         judge["assigned_room"] = "101"
         judge["check_in_status"] = "present"
-        event_setup._save(db, "event_setup_judges", "judge_id", "JUDGE-01", judge)
+        event_setup._save(db, "event_setup_judges", "judge_id", "J01", judge)
         room_row = db.execute(
             "SELECT data FROM event_setup_rooms WHERE room_number='216'"
         ).fetchone()
@@ -74,9 +74,9 @@ def test_seed_repair_preserves_attendance_judge_and_room_progress(tmp_path, monk
     teams = {team["id"]: team for team in event_setup._read_all("event_teams", "id")}
     assert teams["TEAM-01"]["participants"][0]["status"] == "present"
     judges = {judge["id"]: judge for judge in event_setup._read_all("event_setup_judges", "judge_id")}
-    assert judges["JUDGE-01"]["name"] == "Dr. Preserved"
-    assert judges["JUDGE-01"]["assigned_room"] == "101"
-    assert judges["JUDGE-01"]["check_in_status"] == "present"
+    assert judges["J01"]["name"] == "Dr. Preserved"
+    assert judges["J01"]["assigned_room"] == "101"
+    assert judges["J01"]["check_in_status"] == "present"
     rooms = {room["room_number"]: room for room in event_setup._read_all("event_setup_rooms", "room_number")}
     assert rooms["216"]["status"] == "reserved"
     assert rooms["216"]["pending_change_id"] == "ROOM-TEST"
@@ -106,32 +106,26 @@ def test_judge_assignment_and_verified_no_show_create_one_incident(tmp_path, mon
     with TestClient(main.app) as client:
         login_test_client(client)
         updated = client.put(
-            "/api/event/setup/judges/JUDGE-01",
-            json={"name": "Dr. Example", "assigned_room": "101"},
+            "/api/event/setup/judges/J01",
+            json={"name": "Dr. Example"},
         )
         assert updated.status_code == 200
-        assert updated.json()["assigned_room"] == "101"
-
-        invalid_room = client.put(
-            "/api/event/setup/judges/JUDGE-01",
-            json={"name": "Dr. Example", "assigned_room": "999"},
-        )
-        assert invalid_room.status_code == 422
+        assert updated.json()["assigned_room"] is None
 
         payload = {"status": "absent", "verifier": "Volunteer 3"}
-        first = client.post("/api/event/setup/judges/JUDGE-01/check-in", json=payload)
+        first = client.post("/api/event/setup/judges/J01/check-in", json=payload)
         assert first.status_code == 200
         incident = first.json()["incident"]
         assert incident["kind"] == "judge_no_show"
-        assert incident["judge_id"] == "JUDGE-01"
+        assert incident["judge_id"] == "J01"
         assert incident["judge_name"] == "Dr. Example"
 
-        second = client.post("/api/event/setup/judges/JUDGE-01/check-in", json=payload)
+        second = client.post("/api/event/setup/judges/J01/check-in", json=payload)
         assert second.status_code == 200
         assert second.json()["incident"]["id"] == incident["id"]
 
         incidents = client.get("/api/event/incidents").json()
-        linked = [item for item in incidents if item.get("judge_id") == "JUDGE-01"]
+        linked = [item for item in incidents if item.get("judge_id") == "J01"]
         assert len(linked) == 1
 
 
@@ -189,7 +183,7 @@ def test_hospitality_requests_require_organizer_decision_before_fulfillment(tmp_
             "/api/event/setup/hospitality/requests",
             json={
                 "requester_type": "judge",
-                "requester_id": "JUDGE-01",
+                "requester_id": "J01",
                 "category": "juice",
                 "item": "Orange juice",
                 "quantity": 1,
@@ -206,3 +200,117 @@ def test_hospitality_requests_require_organizer_decision_before_fulfillment(tmp_
         requests = client.get("/api/event/setup/hospitality/requests").json()
         assert len(requests) == 2
         assert {item["status"] for item in requests} == {"fulfilled", "rejected"}
+
+
+def test_judges_receive_unique_spare_rooms_only_on_verified_present_checkin(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "judge-room-checkin.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        judges = client.get("/api/event/setup/judges").json()
+        assert [judge["id"] for judge in judges] == [f"J{i:02d}" for i in range(1, 11)]
+        assert judges[0]["name"] == "Khozema Shipchandler"
+        assert judges[0]["company"] == "Twilio"
+        assert all(judge["assigned_room"] is None for judge in judges)
+
+        absent = client.post(
+            "/api/event/setup/judges/J01/check-in",
+            json={"status": "absent", "verifier": "Volunteer 1"},
+        )
+        assert absent.status_code == 200
+        assert absent.json()["judge"]["assigned_room"] is None
+
+        for index in range(1, 11):
+            response = client.post(
+                f"/api/event/setup/judges/J{index:02d}/check-in",
+                json={"status": "present", "verifier": "Volunteer 1"},
+            )
+            assert response.status_code == 200
+            assert response.json()["judge"]["assigned_room"] == str(215 + index)
+
+        assigned = [judge["assigned_room"] for judge in client.get("/api/event/setup/judges").json()]
+        assert assigned == [str(room) for room in range(216, 226)]
+        assert len(set(assigned)) == 10
+        rooms = client.get("/api/event/setup/rooms").json()
+        by_number = {room["room_number"]: room for room in rooms}
+        assert all(by_number[str(room)]["status"] == "judge_assigned" for room in range(216, 226))
+
+        again = client.post(
+            "/api/event/setup/judges/J01/check-in",
+            json={"status": "present", "verifier": "Volunteer 2"},
+        )
+        assert again.status_code == 200
+        assert again.json()["judge"]["assigned_room"] == "216"
+
+
+def test_judge_self_checkin_link_is_private_single_use_and_requires_volunteer_verification(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "judge-self-checkin.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        generated = client.post("/api/event/setup/judges/J01/check-in-link")
+        assert generated.status_code == 200
+        token = generated.json()["token"]
+        assert len(token) >= 32
+
+        public_view = client.get(f"/api/public/judge-check-in/{token}")
+        assert public_view.status_code == 200
+        assert public_view.json()["judge_id"] == "J01"
+        assert public_view.json()["judge_name"] == "Khozema Shipchandler"
+        assert public_view.json()["submitted"] is False
+
+        submitted = client.post(
+            f"/api/public/judge-check-in/{token}",
+            json={"note": "Arrived at the main entrance"},
+        )
+        assert submitted.status_code == 200
+        assert "volunteer will verify" in submitted.json()["message"].lower()
+
+        duplicate = client.post(f"/api/public/judge-check-in/{token}", json={"note": ""})
+        assert duplicate.status_code == 409
+
+        judge = next(item for item in client.get("/api/event/setup/judges").json() if item["id"] == "J01")
+        assert judge["self_check_in_submitted_at"] is not None
+        assert judge["check_in_status"] == "unchecked"
+        assert judge["assigned_room"] is None
+
+        verified = client.post(
+            "/api/event/setup/judges/J01/check-in",
+            json={"status": "present", "verifier": "Volunteer 1"},
+        )
+        assert verified.status_code == 200
+        assert verified.json()["judge"]["assigned_room"] == "216"
+
+        regenerated = client.post("/api/event/setup/judges/J01/check-in-link")
+        assert regenerated.status_code == 200
+        invalidated = client.get(f"/api/public/judge-check-in/{token}")
+        assert invalidated.status_code == 404
+
+
+def test_judge_self_checkin_link_requires_authentication_for_generation(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import configure_test_auth
+
+    database_path = tmp_path / "judge-self-checkin-auth.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        denied = client.post("/api/event/setup/judges/J01/check-in-link")
+        assert denied.status_code in {401, 403}

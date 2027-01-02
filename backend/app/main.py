@@ -102,6 +102,7 @@ app = FastAPI(
 
 app.include_router(event_intelligence_router)
 app.include_router(event_setup.router)
+app.include_router(event_setup.public_router)
 app.include_router(team_checkin.admin_router)
 app.include_router(team_checkin.public_router)
 app.include_router(auth.router)

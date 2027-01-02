@@ -50,6 +50,7 @@ type FeedItem = {
   delivery: string
   detail: string
   needsAttention: boolean
+  acknowledgeId?: string
 }
 
 async function readAll<T>(path: string, csrfToken: string, signal: AbortSignal): Promise<T[]> {
@@ -109,10 +110,15 @@ function Notifications({ csrfToken }: { csrfToken: string }) {
         id: `system:${notification.id}`,
         team: notification.team_name || 'Event operations',
         reason: notification.title,
-        status: notification.status === 'resolved' ? 'Resolved' : 'Needs attention',
+        status: notification.status === 'resolved'
+          ? 'Resolved'
+          : notification.status === 'acknowledged'
+          ? 'Acknowledged'
+          : 'Needs attention',
         delivery: 'In-app alert',
         detail: `${notification.message} · ${notification.created_at}`,
         needsAttention: notification.status === 'open',
+        acknowledgeId: notification.status === 'open' ? notification.id : undefined,
       }))
       const hospitalityItems: FeedItem[] = hospitality.map(request => ({
         id: `hospitality:${request.id}`,
@@ -143,6 +149,21 @@ function Notifications({ csrfToken }: { csrfToken: string }) {
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [load, refresh])
 
+  const acknowledge = async (notificationId: string) => {
+    try {
+      const response = await apiFetch(
+        `/api/event/setup/notifications/${notificationId}/acknowledge`,
+        { method: 'POST' },
+        csrfToken,
+      )
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not acknowledge notification')
+      setRefresh(value => value + 1)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not acknowledge notification')
+    }
+  }
+
   const visible = items.filter(item => filter === 'all' || item.needsAttention)
   return (
     <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-900 p-5">
@@ -165,6 +186,15 @@ function Notifications({ csrfToken }: { csrfToken: string }) {
           <p className="text-sm">{item.reason}</p>
           <p className="mt-1 text-sm text-slate-300">{item.status} · {item.delivery}</p>
           <p className="mt-1 text-xs text-slate-400">{item.detail}</p>
+          {item.acknowledgeId && (
+            <button
+              type="button"
+              onClick={() => void acknowledge(item.acknowledgeId!)}
+              className="mt-3 rounded-lg border border-cyan-700 px-3 py-2 text-xs text-cyan-300 hover:bg-cyan-950"
+            >
+              Acknowledge
+            </button>
+          )}
         </article>
       ))}</div>
     </section>
