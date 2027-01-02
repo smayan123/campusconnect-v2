@@ -41,8 +41,8 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
         apiFetch('/api/event/setup/judges', {}, csrfToken),
         apiFetch('/api/event/setup/contacts', {}, csrfToken),
       ])
-      const [summaryData, roomData, judgeData] = await Promise.all([
-        summaryResponse.json(), roomsResponse.json(), judgesResponse.json(),
+      const [summaryData, roomData, judgeData, contactData] = await Promise.all([
+        summaryResponse.json(), roomsResponse.json(), judgesResponse.json(), contactsResponse.json(),
       ])
       if (!summaryResponse.ok || !roomsResponse.ok || !judgesResponse.ok || !contactsResponse.ok) {
         throw new Error(summaryData.detail || roomData.detail || judgeData.detail || contactData.detail || 'Could not load event foundation')
