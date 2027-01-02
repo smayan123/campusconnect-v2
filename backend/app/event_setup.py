@@ -967,7 +967,25 @@ def create_hospitality_request(data: HospitalityRequestCreate) -> dict[str, Any]
         team_name = team["name"]
 
     created = datetime.now(timezone.utc).isoformat()
-    request = {
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        existing_rows = db.execute(
+            "SELECT data FROM event_hospitality_requests"
+        ).fetchall()
+        duplicate = next((
+            json.loads(row["data"]) for row in existing_rows
+            if json.loads(row["data"]).get("requester_type") == data.requester_type
+            and json.loads(row["data"]).get("requester_id") == data.requester_id
+            and json.loads(row["data"]).get("category") == data.category
+            and str(json.loads(row["data"]).get("item", "")).strip().casefold() == data.item.strip().casefold()
+            and json.loads(row["data"]).get("status") in {"pending", "approved"}
+        ), None)
+        if duplicate:
+            raise HTTPException(
+                409,
+                f"An active hospitality request already exists ({duplicate['id']})",
+            )
+        request = {
         "id": "HOSP-" + uuid.uuid4().hex[:10].upper(),
         **data.model_dump(),
         "requester_name": requester_name,
@@ -977,8 +995,6 @@ def create_hospitality_request(data: HospitalityRequestCreate) -> dict[str, Any]
         "updated_at": created,
         "timeline": [{"event": "request_created", "at": created}],
     }
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
         _save(db, "event_hospitality_requests", "request_id", request["id"], request)
     return request
 
