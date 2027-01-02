@@ -69,7 +69,11 @@ export default function Hospitality({ csrfToken }: { csrfToken: string }) {
     }
   }, [csrfToken, teamId, judgeId])
 
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    void refresh()
+    const interval = window.setInterval(() => void refresh(), 15000)
+    return () => window.clearInterval(interval)
+  }, [refresh])
 
   async function createRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
