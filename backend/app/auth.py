@@ -246,7 +246,7 @@ def _set_session_cookie(response: Response, session_id: str) -> None:
         path="/",
         secure=cookie_secure(),
         httponly=True,
-        samesite="none",
+        samesite=("none" if os.getenv("APP_ENV", "development").lower() in {"production", "prod"} else "strict"),
     )
 
 
@@ -297,7 +297,7 @@ def logout(
         path="/",
         secure=cookie_secure(),
         httponly=True,
-        samesite="none",
+        samesite=("none" if os.getenv("APP_ENV", "development").lower() in {"production", "prod"} else "strict"),
     )
     return {"success": True}
 
