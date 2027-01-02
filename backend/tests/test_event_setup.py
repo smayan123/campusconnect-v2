@@ -348,3 +348,38 @@ def test_duplicate_active_hospitality_request_is_rejected_but_completed_request_
         retry = client.post("/api/event/setup/hospitality/requests", json=payload)
         assert retry.status_code == 200
 
+
+
+
+def test_volunteer_directory_create_list_and_delete(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "volunteers.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        created = client.post(
+            "/api/event/setup/volunteers",
+            json={"name": "Aarav Volunteer", "role": "Check-in desk", "phone": "+919876543210"},
+        )
+        assert created.status_code == 200
+        volunteer = created.json()
+        assert volunteer["name"] == "Aarav Volunteer"
+        assert volunteer["role"] == "Check-in desk"
+        assert volunteer["phone"] == "+919876543210"
+
+        listed = client.get("/api/event/setup/volunteers")
+        assert listed.status_code == 200
+        assert any(item["id"] == volunteer["id"] for item in listed.json())
+
+        deleted = client.delete(f"/api/event/setup/volunteers/{volunteer['id']}")
+        assert deleted.status_code == 200
+        assert all(item["id"] != volunteer["id"] for item in client.get("/api/event/setup/volunteers").json())
+
+        missing = client.delete(f"/api/event/setup/volunteers/{volunteer['id']}")
+        assert missing.status_code == 404
