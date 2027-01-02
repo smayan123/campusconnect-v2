@@ -39,6 +39,7 @@ type Page =
   | 'Workflow'
   | 'Call Configuration'
   | 'Datasets'
+  | 'Hospitality'
 
 type DetailedCall = CallRecord & {
   phoneNumber?: string
@@ -105,6 +106,7 @@ const navigation: Page[] = [
   'Workflow',
   'Call Configuration',
   'Datasets',
+  'Hospitality',
 ]
 
 const roomStages: RoomChange['status'][] = [
