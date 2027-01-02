@@ -25,11 +25,6 @@ type OperationsSummary = {
 function milestoneTarget(startDate: string, milestone: Milestone, timeZone: string): Date {
   const [year, month, day] = startDate.split('-').map(Number)
   const date = new Date(Date.UTC(year, month - 1, day + milestone.day - 1))
-  const targetDate = [
-    date.getUTCFullYear(),
-    String(date.getUTCMonth() + 1).padStart(2, '0'),
-    String(date.getUTCDate()).padStart(2, '0'),
-  ].join('-')
   const [hour, minute] = milestone.time.split(':').map(Number)
   const desiredUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, minute)
   let guess = desiredUtc
