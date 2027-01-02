@@ -46,6 +46,23 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       setSummary(summaryData)
       setRooms(roomData)
       setJudges(judgeData)
+      const currentLinks: Record<string, string> = {}
+      for (const judge of judgeData as Judge[]) {
+        const storageKey = `campusconnect.judge-checkin.${judge.id}`
+        try {
+          const saved = window.sessionStorage.getItem(storageKey)
+          if (!saved) continue
+          const record = JSON.parse(saved) as { url?: string; createdAt?: string }
+          if (record.url && record.createdAt === judge.check_in_link_created_at) {
+            currentLinks[judge.id] = record.url
+          } else {
+            window.sessionStorage.removeItem(storageKey)
+          }
+        } catch {
+          window.sessionStorage.removeItem(storageKey)
+        }
+      }
+      setJudgeLinks(currentLinks)
       setJudgeNames(Object.fromEntries(judgeData.map((judge: Judge) => [judge.id, judge.name])))
       setEventDate(summaryData.config.event_start_date || '')
     } catch (err) {
@@ -106,6 +123,14 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Could not generate judge check-in link')
       const url = `${window.location.origin}/judge-check-in/${data.token}`
+      try {
+        window.sessionStorage.setItem(
+          `campusconnect.judge-checkin.${judge.id}`,
+          JSON.stringify({ url, createdAt: data.created_at }),
+        )
+      } catch {
+        setNotice('Link generated, but this browser could not retain it after reload. Copy and share it now.')
+      }
       setJudgeLinks(previous => ({ ...previous, [judge.id]: url }))
       setNotice(`A private check-in link was generated for ${judge.name}. Any previous link for this judge is now invalid.`)
       await refresh()
