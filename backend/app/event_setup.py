@@ -6,6 +6,8 @@ and never marks a participant present or missing by default.
 from __future__ import annotations
 
 import json
+import hashlib
+import secrets
 import os
 import sqlite3
 from pathlib import Path
@@ -71,6 +73,13 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS event_setup_judges (
             judge_id TEXT PRIMARY KEY,
             data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS event_judge_checkin_links (
+            judge_id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            submitted_at TEXT,
+            note TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS event_setup_contacts (
             contact_id TEXT PRIMARY KEY,
@@ -573,7 +582,94 @@ def list_rooms() -> list[dict[str, Any]]:
 
 @router.get("/judges")
 def list_judges() -> list[dict[str, Any]]:
-    return _read_all("event_setup_judges", "judge_id")
+    judges = _read_all("event_setup_judges", "judge_id")
+    with connect() as db:
+        links = {
+            row["judge_id"]: dict(row)
+            for row in db.execute(
+                "SELECT judge_id, created_at, submitted_at, note FROM event_judge_checkin_links"
+            ).fetchall()
+        }
+    for judge in judges:
+        link = links.get(judge["id"])
+        judge["check_in_link_created_at"] = link["created_at"] if link else None
+        judge["self_check_in_submitted_at"] = link["submitted_at"] if link else None
+        judge["self_check_in_note"] = link["note"] if link else ""
+    return judges
+
+
+class JudgeSelfCheckIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+public_router = APIRouter(prefix="/api/public", tags=["public judge check-in"])
+
+
+def _judge_link_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/judges/{judge_id}/check-in-link")
+def create_judge_check_in_link(judge_id: str) -> dict[str, Any]:
+    token = secrets.token_urlsafe(32)
+    created_at = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        judge_row = db.execute(
+            "SELECT data FROM event_setup_judges WHERE judge_id=?", (judge_id,)
+        ).fetchone()
+        if judge_row is None:
+            raise HTTPException(404, "Judge not found")
+        db.execute(
+            """INSERT INTO event_judge_checkin_links(judge_id,token_hash,created_at,submitted_at,note)
+               VALUES(?,?,?,NULL,'')
+               ON CONFLICT(judge_id) DO UPDATE SET token_hash=excluded.token_hash,
+                 created_at=excluded.created_at, submitted_at=NULL, note=''""",
+            (judge_id, _judge_link_hash(token), created_at),
+        )
+        judge = json.loads(judge_row["data"])
+    return {"success": True, "judge_id": judge_id, "judge_name": judge["name"],
+            "token": token, "created_at": created_at}
+
+
+@public_router.get("/judge-check-in/{token}")
+def read_public_judge_check_in(token: str) -> dict[str, Any]:
+    with connect() as db:
+        row = db.execute(
+            """SELECT l.submitted_at, j.data FROM event_judge_checkin_links l
+               JOIN event_setup_judges j ON j.judge_id=l.judge_id WHERE l.token_hash=?""",
+            (_judge_link_hash(token),),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "This judge check-in link is invalid or has been replaced.")
+    judge = json.loads(row["data"])
+    return {"judge_id": judge["id"], "judge_name": judge["name"],
+            "company": judge.get("company", ""), "title": judge.get("title", ""),
+            "submitted": bool(row["submitted_at"]), "submitted_at": row["submitted_at"]}
+
+
+@public_router.post("/judge-check-in/{token}")
+def submit_public_judge_check_in(token: str, data: JudgeSelfCheckIn) -> dict[str, Any]:
+    submitted_at = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            """SELECT l.judge_id, l.submitted_at, j.data
+               FROM event_judge_checkin_links l JOIN event_setup_judges j ON j.judge_id=l.judge_id
+               WHERE l.token_hash=?""",
+            (_judge_link_hash(token),),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "This judge check-in link is invalid or has been replaced.")
+        if row["submitted_at"]:
+            raise HTTPException(409, "Your arrival has already been submitted. Please contact the event desk if you need to update it.")
+        db.execute(
+            "UPDATE event_judge_checkin_links SET submitted_at=?, note=? WHERE judge_id=?",
+            (submitted_at, data.note.strip(), row["judge_id"]),
+        )
+        judge = json.loads(row["data"])
+    return {"success": True, "message": "Arrival submitted. An event volunteer will verify your check-in.",
+            "judge_id": judge["id"], "submitted_at": submitted_at}
 
 
 class JudgeUpdate(BaseModel):
