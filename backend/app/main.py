@@ -1242,7 +1242,7 @@ def execute_action(
     to_number = (data.to_number or "").strip()
     participant_name = data.participant_name.strip() or "Participant"
 
-    if to_number and not re.fullmatch(r"\\+[1-9]\\d{7,14}", to_number):
+    if to_number and not re.fullmatch(r"\+[1-9]\d{7,14}", to_number):
         raise HTTPException(
             status_code=422,
             detail="to_number must use E.164 international format.",
@@ -1395,6 +1395,7 @@ def execute_action(
         "execution": execution_record,
         "action": completed_action,
         "call": call_record,
+        "mock_call": call_record if call_record and call_record.get("mode") == "mock" else None,
     }
 
 
