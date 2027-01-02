@@ -383,3 +383,46 @@ def test_volunteer_directory_create_list_and_delete(tmp_path, monkeypatch):
 
         missing = client.delete(f"/api/event/setup/volunteers/{volunteer['id']}")
         assert missing.status_code == 404
+
+
+
+def test_organizer_contact_directory_is_editable_and_persistent(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "organizer-contacts.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        contacts = client.get("/api/event/setup/contacts")
+        assert contacts.status_code == 200
+        assert len(contacts.json()) == 10
+
+        updated = client.put(
+            "/api/event/setup/contacts/ORGANIZER-01",
+            json={
+                "name": "Event Control Desk",
+                "role": "Incident escalation",
+                "phone": "+919876543210",
+                "email": "control@example.org",
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["name"] == "Event Control Desk"
+        assert updated.json()["role"] == "Incident escalation"
+
+        refreshed = client.get("/api/event/setup/contacts").json()
+        saved = next(item for item in refreshed if item["id"] == "ORGANIZER-01")
+        assert saved["phone"] == "+919876543210"
+        assert saved["email"] == "control@example.org"
+
+        missing = client.put(
+            "/api/event/setup/contacts/UNKNOWN",
+            json={"name": "Nobody", "role": "Unknown"},
+        )
+        assert missing.status_code == 404
