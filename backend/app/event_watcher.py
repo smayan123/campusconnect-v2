@@ -164,11 +164,44 @@ def _scan_room_notifications(current_time: datetime) -> None:
                 )
 
 
+def _scan_hospitality_reminders(current_time: datetime) -> None:
+    """Create one in-app reminder per 20-minute window for active judge requests."""
+    requests = event_setup.list_hospitality_requests()
+    for request in requests:
+        if request.get("requester_type") != "judge":
+            continue
+        if request.get("status") not in {"pending", "approved"}:
+            continue
+        created = _parse_timestamp(request.get("created_at"))
+        if created is None:
+            continue
+        elapsed_minutes = max(0, int((current_time - created).total_seconds() // 60))
+        if elapsed_minutes < 20:
+            continue
+        slot = elapsed_minutes // 20
+        event_setup.upsert_event_notification(
+            f"hospitality-reminder:{request['id']}:{slot}",
+            kind="hospitality_judge_reminder",
+            title="Judge hospitality request needs follow-up",
+            message=(
+                f"{request.get('requester_name', 'Judge')} has an active "
+                f"{request.get('category', 'hospitality')} request ({request['id']}). "
+                f"Please check its {request.get('status')} status."
+            ),
+            entity_id=request["id"],
+            entity_type="hospitality_request",
+            team_name="Judging",
+            status="open",
+            severity="info",
+        )
+
+
 def scan_once(current_time: datetime | None = None) -> None:
     """Run one idempotent scan; exposed for deterministic tests and operations."""
     instant = (current_time or datetime.now(timezone.utc)).astimezone(timezone.utc)
     _scan_attendance(instant)
     _scan_room_notifications(instant)
+    _scan_hospitality_reminders(instant)
 
 
 async def run() -> None:
@@ -176,6 +209,13 @@ async def run() -> None:
         interval = max(10, int(os.getenv("EVENT_WATCHER_INTERVAL_SECONDS", "30")))
     except (TypeError, ValueError):
         interval = 30
+    # Run once at startup so overdue alerts are not delayed by the first interval.
+    try:
+        scan_once()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Initial event watcher scan failed")
     while True:
         await asyncio.sleep(interval)
         try:
