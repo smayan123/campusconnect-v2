@@ -22,22 +22,52 @@ type OperationsSummary = {
   room_changes_pending: number
 }
 
+const DEFAULT_EVENT_TIME_ZONE = 'Asia/Kolkata'
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function effectiveTimeZone(timeZone: string | null | undefined): string {
+  const requested = timeZone?.trim() || DEFAULT_EVENT_TIME_ZONE
+  try {
+    if (!formatterCache.has(requested)) {
+      formatterCache.set(requested, new Intl.DateTimeFormat('en-GB', { timeZone: requested }))
+    }
+    return requested
+  } catch {
+    if (!formatterCache.has(DEFAULT_EVENT_TIME_ZONE)) {
+      formatterCache.set(
+        DEFAULT_EVENT_TIME_ZONE,
+        new Intl.DateTimeFormat('en-GB', { timeZone: DEFAULT_EVENT_TIME_ZONE }),
+      )
+    }
+    return DEFAULT_EVENT_TIME_ZONE
+  }
+}
+
+function formatterFor(timeZone: string): Intl.DateTimeFormat {
+  const cached = formatterCache.get(timeZone)
+  if (cached) return cached
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+  formatterCache.set(timeZone, formatter)
+  return formatter
+}
+
 function milestoneTarget(startDate: string, milestone: Milestone, timeZone: string): Date {
   const [year, month, day] = startDate.split('-').map(Number)
   const date = new Date(Date.UTC(year, month - 1, day + milestone.day - 1))
   const [hour, minute] = milestone.time.split(':').map(Number)
   const desiredUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, minute)
+  const formatter = formatterFor(effectiveTimeZone(timeZone))
   let guess = desiredUtc
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(new Date(guess))
+    const parts = formatter.formatToParts(new Date(guess))
     const values = Object.fromEntries(parts.map(part => [part.type, part.value]))
     const representedUtc = Date.UTC(
       Number(values.year), Number(values.month) - 1, Number(values.day),
@@ -100,9 +130,11 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
     return () => window.clearInterval(interval)
   }, [])
 
+  const timeZone = effectiveTimeZone(summary?.config.timezone)
+
   const upcoming = summary?.config.event_start_date
     ? summary.config.milestones
-        .map(milestone => ({ milestone, target: milestoneTarget(summary.config.event_start_date as string, milestone, summary.config.timezone || 'Asia/Kolkata') }))
+        .map(milestone => ({ milestone, target: milestoneTarget(summary.config.event_start_date as string, milestone, timeZone) }))
         .filter(item => item.target.getTime() > now)
         .sort((a, b) => a.target.getTime() - b.target.getTime())
         .slice(0, 4)
@@ -113,7 +145,7 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold">Event overview & countdowns</h3>
-          <p className="mt-1 text-sm text-slate-400">Live milestones in {summary?.config.timezone || 'event local time'}.</p>
+          <p className="mt-1 text-sm text-slate-400">Live milestones in {timeZone}.</p>
         </div>
         {summary && <p className="text-xs text-slate-500">{summary.teams} teams · {summary.judges} judges · {summary.rooms} rooms</p>}
       </div>
@@ -152,7 +184,7 @@ export default function OverviewMilestones({ csrfToken }: { csrfToken: string })
           {upcoming.map(({ milestone, target }) => (
             <div key={milestone.id} className="rounded-lg border border-slate-800 bg-slate-950 p-3">
               <p className="text-sm font-medium text-slate-200">{milestone.title}</p>
-              <p className="mt-1 text-xs text-slate-500">Day {milestone.day} · {milestone.time} IST</p>
+              <p className="mt-1 text-xs text-slate-500">Day {milestone.day} · {milestone.time} {timeZone}</p>
               <p className="mt-3 text-xl font-semibold tabular-nums text-cyan-300">{countdown(target, now)}</p>
             </div>
           ))}
