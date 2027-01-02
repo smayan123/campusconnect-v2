@@ -248,3 +248,94 @@ def test_judges_receive_unique_spare_rooms_only_on_verified_present_checkin(tmp_
         )
         assert again.status_code == 200
         assert again.json()["judge"]["assigned_room"] == "216"
+
+
+def test_judge_self_checkin_link_is_private_single_use_and_requires_volunteer_verification(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import configure_test_auth, login_test_client
+
+    database_path = tmp_path / "judge-self-checkin.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        login_test_client(client)
+        generated = client.post("/api/event/setup/judges/J01/check-in-link")
+        assert generated.status_code == 200
+        token = generated.json()["token"]
+        assert len(token) >= 32
+
+        public_view = client.get(f"/api/public/judge-check-in/{token}")
+        assert public_view.status_code == 200
+        assert public_view.json()["judge_id"] == "J01"
+        assert public_view.json()["judge_name"] == "Khozema Shipchandler"
+        assert public_view.json()["submitted"] is False
+
+        submitted = client.post(
+            f"/api/public/judge-check-in/{token}",
+            json={"note": "Arrived at the main entrance"},
+        )
+        assert submitted.status_code == 200
+        assert "volunteer will verify" in submitted.json()["message"].lower()
+
+        duplicate = client.post(f"/api/public/judge-check-in/{token}", json={"note": ""})
+        assert duplicate.status_code == 409
+
+        judge = next(item for item in client.get("/api/event/setup/judges").json() if item["id"] == "J01")
+        assert judge["self_check_in_submitted_at"] is not None
+        assert judge["check_in_status"] == "unchecked"
+        assert judge["assigned_room"] is None
+
+        verified = client.post(
+            "/api/event/setup/judges/J01/check-in",
+            json={"status": "present", "verifier": "Volunteer 1"},
+        )
+        assert verified.status_code == 200
+        assert verified.json()["judge"]["assigned_room"] == "216"
+
+        regenerated = client.post("/api/event/setup/judges/J01/check-in-link")
+        assert regenerated.status_code == 200
+        invalidated = client.get(f"/api/public/judge-check-in/{token}")
+        assert invalidated.status_code == 404
+
+
+def test_judge_self_checkin_link_requires_authentication_for_generation(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import configure_test_auth
+
+    database_path = tmp_path / "judge-self-checkin-auth.db"
+    password = configure_test_auth(monkeypatch, database_path)
+    monkeypatch.setenv("CAMPUSCONNECT_TEST_PASSWORD", password)
+    event_setup.seed_foundation()
+
+    with TestClient(main.app) as client:
+        denied = client.post("/api/event/setup/judges/J01/check-in-link")
+        assert denied.status_code in {401, 403}
+
+def test_public_judge_checkin_token_is_redacted_from_unhandled_exception_logs(tmp_path, monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+    from app import main
+
+    monkeypatch.setattr(event_setup, "DB_PATH", tmp_path / "judge-log-redaction.db")
+    event_setup.seed_foundation()
+    token = "sensitive-judge-link-token-123456"
+
+    def fail_token_lookup(_token):
+        raise RuntimeError("simulated unexpected lookup failure")
+
+    monkeypatch.setattr(event_setup, "_judge_link_hash", fail_token_lookup)
+
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        response = client.get(f"/api/public/judge-check-in/{token}")
+
+    assert response.status_code == 500
+    application_logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "campusconnect"
+    )
+    assert token not in application_logs
+    assert "/api/public/judge-check-in/[REDACTED]" in application_logs

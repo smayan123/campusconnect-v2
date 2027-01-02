@@ -4,6 +4,7 @@ import './App.css'
 import EventOperations from './EventOperations'
 import EventFoundation from './EventFoundation'
 import TeamCheckIn from './TeamCheckIn'
+import JudgeCheckIn from './JudgeCheckIn'
 import Hospitality from './Hospitality'
 import OverviewMilestones from './OverviewMilestones'
 import Notifications from './Notifications'
@@ -647,6 +648,10 @@ function App() {
 
   if (window.location.pathname.startsWith('/team-check-in/')) {
     return <TeamCheckIn csrfToken="" />
+  }
+
+  if (window.location.pathname.startsWith('/judge-check-in/')) {
+    return <JudgeCheckIn />
   }
 
   if (authStatus === 'checking') {
