@@ -59,7 +59,7 @@ export default function EventFoundation({ csrfToken }: { csrfToken: string }) {
             window.sessionStorage.removeItem(storageKey)
           }
         } catch {
-          window.sessionStorage.removeItem(storageKey)
+          // Session storage may be disabled by the browser; keep the page usable.
         }
       }
       setJudgeLinks(currentLinks)
