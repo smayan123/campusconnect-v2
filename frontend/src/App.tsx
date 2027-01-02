@@ -357,6 +357,27 @@ function App() {
     }
   }
 
+  function saveEventDaySnapshot() {
+    const snapshot = {
+      product: 'CampusConnect',
+      saved_at: new Date().toISOString(),
+      timezone: 'Asia/Kolkata',
+      incidents,
+      calls,
+      room_changes: roomChanges,
+      actions,
+    }
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `campusconnect-event-day-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
   async function handleCallModeChange(mode: 'mock' | 'live') {
     if (mode === 'live' && !window.confirm('Switch to LIVE mode? This will not place a call. Individual real calls still require separate organizer confirmation.')) return
     setCallModeLoading(true); setCallModeError(''); setCallModeNotice('')
@@ -813,6 +834,11 @@ function App() {
                 </div>
               ))}
             </section>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
+              <div><h3 className="font-semibold">Save the Event Day</h3><p className="mt-1 text-xs text-slate-400">Export the current incident, call, room-change and action history as a portable JSON snapshot.</p></div>
+              <button type="button" className={buttonClass} onClick={saveEventDaySnapshot}>Download event-day snapshot</button>
+            </div>
 
             <OverviewMilestones csrfToken={csrfToken} />
 
