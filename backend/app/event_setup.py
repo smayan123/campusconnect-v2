@@ -986,15 +986,15 @@ def create_hospitality_request(data: HospitalityRequestCreate) -> dict[str, Any]
                 f"An active hospitality request already exists ({duplicate['id']})",
             )
         request = {
-        "id": "HOSP-" + uuid.uuid4().hex[:10].upper(),
-        **data.model_dump(),
-        "requester_name": requester_name,
-        "team_name": team_name,
-        "status": "pending",
-        "created_at": created,
-        "updated_at": created,
-        "timeline": [{"event": "request_created", "at": created}],
-    }
+            "id": "HOSP-" + uuid.uuid4().hex[:10].upper(),
+            **data.model_dump(),
+            "requester_name": requester_name,
+            "team_name": team_name,
+            "status": "pending",
+            "created_at": created,
+            "updated_at": created,
+            "timeline": [{"event": "request_created", "at": created}],
+        }
         _save(db, "event_hospitality_requests", "request_id", request["id"], request)
     return request
 
